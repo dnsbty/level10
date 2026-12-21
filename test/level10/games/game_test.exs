@@ -12,10 +12,10 @@ defmodule Level10.Games.GameTest do
 
   @game Game.new("ABCD", @player1, Settings.default())
 
-  describe "add_to_table/2" do
+  describe "add_to_table/5" do
     @card %Card{color: :blue, value: :one}
 
-    test "adds cards from player's hand to the table" do
+    setup do
       hands = %{
         @player1.id => [
           @card,
@@ -62,7 +62,31 @@ defmodule Level10.Games.GameTest do
         table: table
       }
 
-      game = Map.merge(@game, params)
+      %{game: Map.merge(@game, params)}
+    end
+
+    test "rejects the entire move if a card is nil", %{game: game} do
+      assert :invalid_group == Game.add_to_table(game, @player1.id, @player2.id, 0, [@card, nil])
+    end
+
+    test "rejects a matching card missing from the hand", %{game: game} do
+      missing = %Card{color: :green, value: :one}
+      assert :invalid_group == Game.add_to_table(game, @player1.id, @player2.id, 0, [missing])
+    end
+
+    test "rejects more copies than the player holds", %{game: game} do
+      assert :invalid_group ==
+               Game.add_to_table(game, @player1.id, @player2.id, 0, [@card, @card])
+    end
+
+    test "allows two copies when the player holds both", %{game: game} do
+      game = put_in(game.hands[@player1.id], [@card, @card])
+      assert {:ok, game} = Game.add_to_table(game, @player1.id, @player2.id, 0, [@card, @card])
+      assert game.hands[@player1.id] == []
+      assert Enum.count(game.table[@player2.id][0], &(&1 == @card)) == 2
+    end
+
+    test "adds cards from player's hand to the table", %{game: game} do
       assert {:ok, game} = Game.add_to_table(game, @player1.id, @player2.id, 0, [@card])
 
       refute @card in game.hands[@player1.id]
@@ -70,45 +94,8 @@ defmodule Level10.Games.GameTest do
       assert %NaiveDateTime{} = game.updated_at
     end
 
-    test "returns an error if the table group is invalid" do
-      levels = %{@player1.id => 1, @player2.id => 1}
-
-      table = %{
-        @player1.id => %{
-          0 => [
-            %Card{color: :yellow, value: :twelve},
-            %Card{color: :blue, value: :twelve},
-            %Card{color: :red, value: :twelve}
-          ],
-          1 => [
-            %Card{color: :yellow, value: :three},
-            %Card{color: :black, value: :three},
-            %Card{color: :blue, value: :three}
-          ]
-        },
-        @player2.id => %{
-          0 => [
-            %Card{color: :yellow, value: :twelve},
-            %Card{color: :blue, value: :twelve},
-            %Card{color: :red, value: :twelve}
-          ],
-          1 => [
-            %Card{color: :yellow, value: :three},
-            %Card{color: :black, value: :three},
-            %Card{color: :blue, value: :three}
-          ]
-        }
-      }
-
-      game = %{
-        @game
-        | current_player: @player1,
-          current_stage: :play,
-          current_turn_drawn?: true,
-          levels: levels,
-          table: table
-      }
-
+    test "returns an error if the table group is invalid", %{game: game} do
+      game = put_in(game.table[@player2.id][0], game.table[@player1.id][0])
       assert :invalid_group == Game.add_to_table(game, @player1.id, @player2.id, 0, [@card])
     end
 

@@ -72,6 +72,7 @@ defmodule Level10.Games.Game do
 
   @doc """
   Add cards from one player's hand onto the table group of another player.
+  Returns `:invalid_group` unless the player holds every requested copy.
 
   ## Examples
 
@@ -95,13 +96,17 @@ defmodule Level10.Games.Game do
          {:current_turn_drawn?, true} <- {:current_turn_drawn?, game.current_turn_drawn?},
          {:level_complete?, true} <- {:level_complete?, level_complete?(game, current_player_id)},
          group when is_list(group) <- get_group(game.table, group_player_id, position),
+         hand when is_list(hand) <- game.hands[current_player_id],
+         true <- is_list(cards_to_add) and Enum.all?(cards_to_add, &is_struct(&1, Card)),
+         remaining_hand = hand -- cards_to_add,
+         true <- length(remaining_hand) + length(cards_to_add) == length(hand),
          new_group = group ++ cards_to_add,
          {required_type, _} <- group_requirement(game, group_player_id, position),
          true <- Levels.valid_group?(requirement, new_group) do
       # update the table to include the new cards and remove them from the player's hand
       sorted_group = Card.sort_for_group(required_type, new_group)
       table = put_in(game.table, [group_player_id, position], sorted_group)
-      hands = %{game.hands | current_player_id => game.hands[current_player_id] -- cards_to_add}
+      hands = %{game.hands | current_player_id => remaining_hand}
       {:ok, update(game, hands: hands, table: table)}
     else
       nil -> :invalid_group
