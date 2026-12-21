@@ -24,6 +24,7 @@ defmodule Level10.Application do
       Level10.Reaper,
       Level10.TerminationMonitor,
       Level10.PushNotifications,
+      {Level10.ClusterReadiness, Application.get_env(:level10, :cluster_discovery)},
       Level10Web.Endpoint
     ]
 

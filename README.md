@@ -37,16 +37,24 @@ PORT=4001 iex --cookie level10 --name 4001 -S mix phx.server
 
 #### State Handoff
 
-During a rolling deploy, Horde restarts games on another node. Before a game
-exits, `Level10.StateHandoff` publishes its state and waits up to three seconds
-for connected peers to confirm that they have the same state. Games wait in
-parallel. If a peer fails to confirm, the game logs a warning and shutdown
-continues. A restarted game without a saved copy starts in a new lobby.
+Fly uses blue-green deployments. It starts replacement machines alongside the
+old ones and waits for each replacement's `GET /health` to return 200 before
+switching traffic and stopping the old machines.
 
-Keep at least two nodes connected during a deploy. The outgoing node runs
-the handoff code. For the first rollout from the old 200-entry sync limit,
-choose a time with no active play. Upgrading the receiving node alone cannot
-protect games on an old sender.
+At startup, `Level10.ClusterReadiness` returns 503 until the connected nodes
+match the running machines listed by Fly's private DNS, including this machine.
+Both Horde services must see every node, game counts must agree, and every
+node must have a handoff process. The checks must pass twice, five seconds
+apart, with the same machines. Empty DNS results block startup. A machine
+listed alone can start on its own. After startup, losing a peer does not
+take the remaining machine out of service.
+
+When an old machine shuts down, Horde restarts its games on the remaining
+nodes. Before a game exits, `Level10.StateHandoff` publishes its state and
+waits up to three seconds for connected peers to confirm receipt. Games
+wait in parallel. If a peer fails to confirm, the game logs a warning and
+shutdown continues. A restarted game without a saved copy starts in a new
+lobby. A sudden crash can still lose games held in memory.
 
 Run `mix test test/level10/state_handoff_test.exs` to exercise a shutdown with
 600 games and a delayed receiver. The test compares each game's complete state
@@ -61,9 +69,8 @@ run this command in its IEx session.
 
 You can build a docker image that can run anywhere docker images can with `docker build .`
 
-The official version of Level 10 runs in [Digital Ocean
-Kubernetes](https://m.do.co/c/757db256ded5). You can do the same by tweaking a
-few files in [the deployment manifest](k8s/deployment.yaml) and running `kubectl apply -f k8s`
+Production runs on Fly.io. The [CI workflow](.github/workflows/ci.yml) deploys
+changes to `main` after tests pass using [fly.toml](fly.toml).
 
 ## Contributing
 

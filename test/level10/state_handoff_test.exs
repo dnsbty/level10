@@ -1,16 +1,23 @@
 defmodule Level10.StateHandoffTest do
   use ExUnit.Case
 
+  alias Level10.ClusterReadiness
   alias Level10.Games
-  alias Level10.Games.{GameRegistry, GameSupervisor, Player, Settings}
+  alias Level10.Games.{GameRegistry, Player, Settings}
   alias Level10.StateHandoff
 
   @game_count 600
 
-  test "a rolling shutdown preserves every game across more than one default sync batch" do
+  test "a blue-green shutdown preserves every game across more than one default sync batch" do
     cookie = :crypto.strong_rand_bytes(16) |> Base.encode16() |> String.to_charlist()
-    {source, _} = start_node(cookie)
-    {target, target_node} = start_node(cookie)
+    {source, source_node} = start_node(cookie)
+    {target, target_node} = start_node(cookie, [source_node])
+
+    assert health_status(target) == 503
+    expected = Enum.map([source_node, target_node], &Atom.to_string/1)
+    refute :peer.call(target, ClusterReadiness, :joined?, [[]])
+    refute :peer.call(target, ClusterReadiness, :joined?, [expected])
+    assert :peer.call(target, ClusterReadiness, :joined?, [[Atom.to_string(target_node)]])
 
     # Start all games on one machine, as happens when the other machine is replaced.
     games =
@@ -29,11 +36,9 @@ defmodule Level10.StateHandoffTest do
     assert map_size(games) == @game_count
     assert :peer.call(source, Node, :connect, [target_node])
 
-    wait_until(fn ->
-      :peer.call(target, Horde.Registry, :count, [GameRegistry]) == @game_count and
-        :peer.call(target, Horde.DynamicSupervisor, :count_children, [GameSupervisor]).active ==
-          @game_count
-    end)
+    wait_until(fn -> :peer.call(target, ClusterReadiness, :ready?, []) end)
+    assert health_status(target) == 200
+    refute :peer.call(target, ClusterReadiness, :joined?, [["missing@host" | expected]])
 
     # Delay replication past the old fixed 500 ms wait while Horde remains responsive.
     :ok = :peer.call(target, :sys, :suspend, [StateHandoff.Crdt])
@@ -53,10 +58,17 @@ defmodule Level10.StateHandoffTest do
     end
 
     assert :peer.call(target, StateHandoff, :size, []) == 0
+    assert health_status(target) == 200
   end
 
-  @spec start_node(charlist()) :: {pid(), node()}
-  defp start_node(cookie) do
+  @spec health_status(pid()) :: integer()
+  defp health_status(peer) do
+    conn = :peer.call(peer, Plug.Test, :conn, [:get, "/health"])
+    :peer.call(peer, Level10Web.Endpoint, :call, [conn, []]).status
+  end
+
+  @spec start_node(charlist(), [node()]) :: {pid(), node()}
+  defp start_node(cookie, peers \\ []) do
     paths =
       for path <- :code.get_path(),
           File.dir?(path),
@@ -82,6 +94,15 @@ defmodule Level10.StateHandoffTest do
     :ok =
       :peer.call(peer, Application, :put_all_env, [
         [level10: Application.get_all_env(:level10), logger: [level: :error]]
+      ])
+
+    expected = Enum.map([name | peers], &Atom.to_string/1)
+
+    :ok =
+      :peer.call(peer, Application, :put_env, [
+        :level10,
+        :cluster_discovery,
+        {Enum, :to_list, [expected]}
       ])
 
     {:ok, _} = :peer.call(peer, Application, :ensure_all_started, [:level10], 15_000)

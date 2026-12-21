@@ -25,6 +25,7 @@ case config_env() do
 
     # Configure clustering
     config :level10,
+      cluster_discovery: {Level10.ClusterReadiness, :fly_nodes, [app_name]},
       cluster_topologies: [
         level10: [
           strategy: Cluster.Strategy.DNSPoll,
