@@ -44,7 +44,8 @@ config :phoenix,
   json_library: Jason,
   logger: false
 
-config :sentry, client: Level10.SentryHTTPClient
+# Capture crashes without forwarding standalone log messages.
+config :sentry, logs: [capture_level: :error]
 
 # Configure default credentials for the live dashboard
 config :level10,

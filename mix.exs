@@ -64,7 +64,7 @@ defmodule Level10.MixProject do
       {:pigeon, github: "codedge-llc/pigeon", ref: "712d5c2b20100d56bed08efed42e4eed924c422a"},
       {:prom_ex, "~> 1.9"},
       {:plug_cowboy, "~> 2.6", override: true},
-      {:sentry, "~> 11.0"},
+      {:sentry, "~> 14.0"},
       {:tailwind, "~> 0.1", runtime: Mix.env() == :dev},
       {:telemetry, "~> 1.0", override: true},
       # Need override because prom_ex 1.9 requires version 0.6

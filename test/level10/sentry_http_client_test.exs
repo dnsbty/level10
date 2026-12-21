@@ -25,7 +25,7 @@ defmodule Level10.SentryHTTPClientTest do
 
     url = "http://127.0.0.1:#{:ranch.get_port(Receiver)}/envelope"
     client = Sentry.Config.client()
-    assert client == Level10.SentryHTTPClient
+    assert client == Sentry.FinchClient
 
     assert {:ok, 429, headers, "event"} = client.post(url, [{"x-sentry-auth", "test"}], "event")
     assert {"retry-after", "60"} in headers
