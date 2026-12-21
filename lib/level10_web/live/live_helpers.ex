@@ -5,7 +5,17 @@ defmodule Level10Web.LiveHelpers do
   """
 
   import Phoenix.Component, only: [assign: 2]
+  import Phoenix.LiveView, only: [put_flash: 3, redirect: 2]
   alias Level10.Games.Player
+  alias Phoenix.LiveView.Socket
+
+  @doc "Redirects visitors home when their game is no longer available."
+  @spec redirect_missing_game(Socket.t()) :: Socket.t()
+  def redirect_missing_game(socket) do
+    socket
+    |> put_flash(:error, "This game is no longer available.")
+    |> redirect(to: "/")
+  end
 
   @doc """
   Gets the user identifier from the session.

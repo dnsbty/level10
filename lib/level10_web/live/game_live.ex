@@ -22,8 +22,7 @@ defmodule Level10Web.GameLive do
     with %{redirected: nil} <- socket,
          player_id = socket.assigns.player.id,
          %{"join_code" => join_code} <- params,
-         true <- Games.exists?(join_code),
-         game = Games.get_for_player(join_code, player_id),
+         %Game{} = game <- Games.get_for_player(join_code, player_id),
          true <- Game.started?(game),
          true <- Game.player_exists?(game, player_id),
          true <- MapSet.member?(game.remaining_players, player_id) do
@@ -71,6 +70,7 @@ defmodule Level10Web.GameLive do
 
       {:ok, assign(socket, assigns)}
     else
+      {:error, :not_found} -> {:ok, redirect_missing_game(socket)}
       %{__struct__: Socket} = socket -> {:ok, socket}
       _ -> {:ok, push_navigate(socket, to: "/")}
     end

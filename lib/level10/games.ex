@@ -372,6 +372,8 @@ defmodule Level10.Games do
   @doc """
   Returns the game with the information necessary for displaying it to a player.
 
+  Returns `{:error, :not_found}` if the game process is gone.
+
   This strips out a lot of the heavy elements of the game struct including the draw and discard
   piles, and all of the player hands except for the hand for the player ID specified.
 
@@ -381,9 +383,12 @@ defmodule Level10.Games do
       %Game{}
 
   """
-  @spec get_for_player(Game.join_code(), Player.id() | nil, timeout()) :: Game.t()
+  @spec get_for_player(Game.join_code(), Player.id() | nil, timeout()) ::
+          Game.t() | {:error, :not_found}
   def get_for_player(join_code, player_id \\ nil, timeout \\ 5000) do
     GenServer.call(via(join_code), {:get_for_player, player_id}, timeout)
+  catch
+    :exit, {:noproc, {GenServer, :call, _}} -> {:error, :not_found}
   end
 
   @doc """

@@ -8,6 +8,7 @@ defmodule Level10Web.DisplayLive do
   alias Level10.Games.Game
   alias Level10.Games.Levels
   alias Level10Web.DisplayComponents
+  alias Level10Web.LiveHelpers
 
   @impl true
   def mount(_params, _session, socket) do
@@ -98,8 +99,19 @@ defmodule Level10Web.DisplayLive do
 
   @impl true
   def handle_params(%{"join_code" => join_code}, _url, socket) do
+    case Games.get_for_player(join_code) do
+      {:error, :not_found} -> {:noreply, LiveHelpers.redirect_missing_game(socket)}
+      %Game{} = game -> observe_game(socket, game)
+    end
+  end
+
+  def handle_params(_, _, socket), do: {:noreply, socket}
+
+  @spec observe_game(Phoenix.LiveView.Socket.t(), Game.t()) ::
+          {:noreply, Phoenix.LiveView.Socket.t()}
+  defp observe_game(socket, game) do
+    join_code = game.join_code
     Games.subscribe(join_code, :display)
-    game = Games.get_for_player(join_code)
 
     assigns = %{
       game: game,
@@ -134,8 +146,6 @@ defmodule Level10Web.DisplayLive do
 
     {:noreply, assign(socket, assigns)}
   end
-
-  def handle_params(_, _, socket), do: {:noreply, socket}
 
   @impl true
   def render(assigns) do

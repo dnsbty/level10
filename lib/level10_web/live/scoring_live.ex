@@ -46,6 +46,9 @@ defmodule Level10Web.ScoringLive do
 
       {:ok, assign(socket, assigns)}
     else
+      {:error, :not_found} ->
+        {:ok, redirect_missing_game(socket)}
+
       %{__struct__: Phoenix.LiveView.Socket} = socket ->
         {:ok, socket}
 
