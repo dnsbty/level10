@@ -860,7 +860,7 @@ defmodule Level10.Games do
     game = %{
       id: join_code,
       start: {GameServer, :start_link, [{join_code, player, settings}, [name: via(join_code)]]},
-      shutdown: 1000,
+      shutdown: 5_000,
       restart: :temporary
     }
 

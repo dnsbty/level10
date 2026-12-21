@@ -8,7 +8,11 @@ defmodule Level10.StateHandoff do
   use GenServer
   require Logger
 
+  alias Level10.Games.Game
   alias Level10.StateHandoff.Crdt
+
+  @sync_interval 100
+  @handoff_timeout 3_000
 
   @max_active_time 60 * 60
 
@@ -33,10 +37,39 @@ defmodule Level10.StateHandoff do
   end
 
   @doc """
-  Store a game in the CRDT keyed by its join code
+  Store a game and wait for each peer to receive it before Horde restarts it.
+  Wait in the game process so other games can publish their state concurrently.
   """
+  @spec handoff(Game.join_code(), Game.t()) :: :ok
   def handoff(join_code, game) do
-    GenServer.call(__MODULE__, {:handoff, join_code, game})
+    deadline = System.monotonic_time(:millisecond) + @handoff_timeout
+    :ok = GenServer.call(__MODULE__, {:handoff, join_code, game})
+
+    for peer <- Node.list() do
+      await_replica(peer, join_code, game, deadline)
+    end
+
+    :ok
+  end
+
+  @spec await_replica(node(), Game.join_code(), Game.t(), integer()) :: :ok
+  defp await_replica(peer, join_code, game, deadline) do
+    remaining = deadline - System.monotonic_time(:millisecond)
+
+    if remaining > 0 do
+      case DeltaCrdt.get({Crdt, peer}, join_code, remaining) do
+        {^game, _} ->
+          :ok
+
+        _ ->
+          Process.sleep(@sync_interval)
+          await_replica(peer, join_code, game, deadline)
+      end
+    else
+      Logger.warning("Handoff of game #{join_code} to #{peer} was not confirmed")
+    end
+  catch
+    :exit, _ -> Logger.warning("Could not confirm handoff of game #{join_code} to #{peer}")
   end
 
   @doc """
@@ -76,8 +109,13 @@ defmodule Level10.StateHandoff do
 
   @doc false
   def init(_) do
-    # opts = [name: Crdt, sync_interval: 300]
-    DeltaCrdt.start_link(DeltaCrdt.AWLWWMap, name: Crdt, sync_interval: 300)
+    # A rolling restart can move the entire roster at once. The default caps a sync at 200.
+    {:ok, _} =
+      DeltaCrdt.start_link(DeltaCrdt.AWLWWMap,
+        name: Crdt,
+        sync_interval: @sync_interval,
+        max_sync_size: :infinite
+      )
 
     # Register to receive messages when nodes enter and leave the cluster
     :net_kernel.monitor_nodes(true, node_type: :visible)

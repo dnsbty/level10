@@ -37,12 +37,21 @@ PORT=4001 iex --cookie level10 --name 4001 -S mix phx.server
 
 #### State Handoff
 
-Whenever a node is terminated gracefully with a SIGTERM (as would occur with a
-normal rolling deploy), any game processes hosted on that node will be handed
-off to one of the other nodes in the cluster via the `Level10.StateHandoff`
-module. In order to simulate this with a cluster running on your local machine,
-you can use the following command inside of iex for whichever node you'd like to
-terminate:
+During a rolling deploy, Horde restarts games on another node. Before a game
+exits, `Level10.StateHandoff` publishes its state and waits up to three seconds
+for connected peers to confirm that they have the same state. Games wait in
+parallel. If a peer fails to confirm, the game logs a warning and shutdown
+continues. A restarted game without a saved copy starts in a new lobby.
+
+Keep at least two nodes connected during a deploy. The outgoing node runs
+the handoff code. For the first rollout from the old 200-entry sync limit,
+choose a time with no active play. Upgrading the receiving node alone cannot
+protect games on an old sender.
+
+Run `mix test test/level10/state_handoff_test.exs` to exercise a shutdown with
+600 games and a delayed receiver. The test compares each game's complete state
+before and after the transfer. To stop a node manually in a local cluster,
+run this command in its IEx session.
 
 ```
 :init.stop()

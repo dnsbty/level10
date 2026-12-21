@@ -6,7 +6,7 @@
 app = "level10"
 primary_region = "dfw"
 kill_signal = "SIGTERM"
-kill_timeout = "5s"
+kill_timeout = "15s"
 
 [[services]]
   protocol = "tcp"
