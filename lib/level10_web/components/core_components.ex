@@ -218,8 +218,7 @@ defmodule Level10Web.CoreComponents do
             "inline-block h-5 w-5 rounded-full bg-white shadow transform ring-0",
             "transition ease-in-out duration-200"
           ]}
-        >
-        </span>
+        ></span>
       </button>
       <span class="flex-grow flex flex-col ml-4" id="toggleLabel">
         <span class="text-lg font-semibold text-white">{@label}</span>
