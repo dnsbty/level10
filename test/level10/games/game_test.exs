@@ -671,6 +671,33 @@ defmodule Level10.Games.GameTest do
       assert %NaiveDateTime{} = game.updated_at
     end
 
+    test "level 8 wilds stay black until the first colored card is added" do
+      id = @player1.id
+      wilds = List.duplicate(Card.new(:wild), 7)
+      blue = Card.new(:one, :blue)
+      red = Card.new(:two, :red)
+
+      game = %{
+        @game
+        | current_stage: :play,
+          current_turn_drawn?: true,
+          levels: %{id => 8},
+          scoring: %{id => {8, 0}},
+          hands: %{id => wilds ++ [Card.new(:wild), blue, red]},
+          table: %{}
+      }
+
+      game = Game.set_player_table(game, id, %{0 => wilds})
+      assert game.table[id][0] == wilds
+
+      assert {:ok, game} = Game.add_to_table(game, id, id, 0, [Card.new(:wild)])
+      assert game.table[id][0] == List.duplicate(Card.new(:wild), 8)
+
+      assert {:ok, game} = Game.add_to_table(game, id, id, 0, [blue])
+      assert game.table[id][0] == List.duplicate(Card.new(:wild, :blue), 8) ++ [blue]
+      assert :invalid_group == Game.add_to_table(game, id, id, 0, [red])
+    end
+
     test "rejects a valid level when a card is missing or reused across groups" do
       ones = for color <- [:blue, :green, :red], do: Card.new(:one, color)
       twos = for color <- [:blue, :green, :red], do: Card.new(:two, color)

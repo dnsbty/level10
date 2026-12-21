@@ -237,7 +237,7 @@ defmodule Level10.Games.Card do
 
   @doc """
   Sort a list of cards with wilds based on the requirements its intended to
-  fulfill.
+  fulfill. In a color group, wilds stay black until a non-wild card sets the color.
 
   ## Examples
       iex> sort_for_group(:color, [
@@ -286,7 +286,13 @@ defmodule Level10.Games.Card do
   @spec sort_for_group(:color | :run | :set, list(t())) :: list(t())
   def sort_for_group(:color, cards) do
     {wild_count, cards} = pop_wilds(cards)
-    [%{color: color} | _] = cards
+
+    color =
+      case cards do
+        [] -> :black
+        [card | _] -> card.color
+      end
+
     wilds = List.duplicate(new(:wild, color), wild_count)
     wilds ++ cards
   end
