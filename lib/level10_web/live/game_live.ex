@@ -222,7 +222,7 @@ defmodule Level10Web.GameLive do
   end
 
   def handle_event("toggle_selected", %{"position" => "new"}, socket) do
-    if socket.assigns.has_drawn_card do
+    if socket.assigns.has_drawn_card && socket.assigns.new_card do
       {:noreply, assign(socket, new_card_selected: !socket.assigns.new_card_selected)}
     else
       {:noreply, socket}
@@ -443,7 +443,7 @@ defmodule Level10Web.GameLive do
         end
       end)
 
-    if assigns.new_card_selected do
+    if assigns.new_card_selected && assigns.new_card do
       {[assigns.new_card | selected_cards], hand, nil}
     else
       {selected_cards, hand, assigns.new_card}

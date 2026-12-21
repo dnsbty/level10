@@ -64,6 +64,40 @@ defmodule Level10Web.GameLiveTest do
     refute has_element?(view, "[phx-value-position=new]")
   end
 
+  @tag code: "LATE"
+  test "a delayed click cannot select a drawn card already on the table", %{
+    server: server,
+    code: code
+  } do
+    hand = for value <- [:one, :two], color <- [:red, :blue, :green], do: Card.new(value, color)
+
+    game =
+      :sys.replace_state(server, fn game ->
+        hands = Map.put(game.hands, game.current_player.id, hand ++ [Card.new(:three, :yellow)])
+        %{game | current_turn_drawn?: true, hands: hands}
+      end)
+
+    player = game.current_player
+    conn = Plug.Test.init_test_session(build_conn(), user_id: player.id, user_name: player.name)
+    {:ok, view, _} = live(conn, "/game/#{code}")
+
+    for position <- ~w(new 0 1), do: render_click(view, "toggle_selected", %{position: position})
+    render_click(view, "table_cards", %{position: "0"})
+    refute has_element?(view, "[phx-value-position=new]")
+
+    # Replay a click sent before the drawn card disappeared.
+    render_click(view, "toggle_selected", %{position: "new"})
+    render_click(view, "toggle_selected", %{position: "0"})
+    render_click(view, "toggle_selected", %{position: "1"})
+    render_click(view, "table_cards", %{position: "1"})
+    assert has_element?(view, "[phx-click=table_cards][phx-value-position='1']")
+    assert Games.get_table(code)[player.id] == nil
+
+    render_click(view, "toggle_selected", %{position: "2"})
+    render_click(view, "table_cards", %{position: "1"})
+    assert %{0 => [_, _, _], 1 => [_, _, _]} = Games.get_table(code)[player.id]
+  end
+
   @tag code: "SKIP"
   test "choosing a skip target leaves the next player free to play", %{server: server, code: code} do
     game =
