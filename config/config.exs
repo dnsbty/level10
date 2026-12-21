@@ -44,6 +44,8 @@ config :phoenix,
   json_library: Jason,
   logger: false
 
+config :sentry, client: Level10.SentryHTTPClient
+
 # Configure default credentials for the live dashboard
 config :level10,
   admin_credentials: [

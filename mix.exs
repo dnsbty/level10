@@ -51,7 +51,6 @@ defmodule Level10.MixProject do
       {:finch, "~> 0.14", override: true},
       {:gettext, "~> 1.0"},
       {:heroicons, "~> 0.5"},
-      {:hackney, "~> 1.25"},
       {:horde, "~> 0.10.0"},
       {:jason, "~> 1.2"},
       {:lazy_html, ">= 0.0.0", only: :test},
