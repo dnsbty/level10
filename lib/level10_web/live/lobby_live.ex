@@ -47,7 +47,7 @@ defmodule Level10Web.LobbyLive do
           is_creator: Game.creator(game).id == player_id,
           join_code: join_code,
           players: game.players,
-          presence: socket.assigns.presence || Games.list_presence(join_code)
+          presence: Games.list_presence(join_code)
         }
 
         {:noreply, assign(socket, assigns)}
@@ -114,16 +114,7 @@ defmodule Level10Web.LobbyLive do
       :ok ->
         Logger.info(["Joined game ", join_code])
 
-        players = Games.get_players(join_code)
-        presence = Games.list_presence(join_code)
-        Games.subscribe(join_code, player.id)
-
-        assigns = %{
-          players: players,
-          presence: presence
-        }
-
-        {:noreply, socket |> assign(assigns) |> push_patch(to: ~p"/wait/#{join_code}")}
+        {:noreply, push_patch(socket, to: ~p"/wait/#{join_code}")}
 
       error ->
         message =
@@ -175,8 +166,10 @@ defmodule Level10Web.LobbyLive do
   end
 
   def handle_event("start_game", _params, socket) do
-    Games.start_game(socket.assigns.join_code)
-    {:noreply, assign(socket, starting: true)}
+    case Games.start_game(socket.assigns.join_code) do
+      :ok -> {:noreply, assign(socket, starting: true)}
+      :not_found -> {:noreply, redirect_missing_game(socket)}
+    end
   end
 
   def handle_event("toggle_menu", _params, socket) do

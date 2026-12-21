@@ -93,6 +93,9 @@ defmodule Level10Web.GameLive do
 
       {:noreply, assign(socket, assigns)}
     else
+      :not_found ->
+        {:noreply, redirect_missing_game(socket)}
+
       :invalid_group ->
         {:noreply, flash_warning(socket, "Those cards don't match the group silly 😋")}
 
@@ -136,6 +139,9 @@ defmodule Level10Web.GameLive do
 
       {:noreply, assign(socket, assigns)}
     else
+      :not_found ->
+        {:noreply, redirect_missing_game(socket)}
+
       :choose_skip_target ->
         {:noreply, assign(socket, choose_skip_target: true, overflow_hidden: true)}
 
@@ -175,6 +181,9 @@ defmodule Level10Web.GameLive do
       %Card{} = new_card ->
         {:noreply, assign(socket, drawn_card: new_card, has_drawn_card: true, new_card: new_card)}
 
+      :not_found ->
+        {:noreply, redirect_missing_game(socket)}
+
       error ->
         message =
           case error do
@@ -199,16 +208,12 @@ defmodule Level10Web.GameLive do
 
     with {position, ""} <- Integer.parse(position),
          table_group when not is_nil(table_group) <- Enum.at(assigns.player_level, position),
-         true <- Levels.valid_group?(table_group, cards_to_table) do
-      player_table = Map.put(assigns.player_table, position, cards_to_table)
-
-      # don't send the new table to the server unless all of the groups have
-      # cards in them
-      has_completed_level = maybe_table_cards(player_table, assigns)
-
+         true <- Levels.valid_group?(table_group, cards_to_table),
+         player_table = Map.put(assigns.player_table, position, cards_to_table),
+         result when result in [:ok, :incomplete] <- maybe_table_cards(player_table, assigns) do
       assigns = %{
         hand: Card.sort(hand),
-        has_completed_level: has_completed_level,
+        has_completed_level: result == :ok,
         new_card: new_card,
         new_card_selected: false,
         selected_indexes: MapSet.new(),
@@ -217,6 +222,7 @@ defmodule Level10Web.GameLive do
 
       {:noreply, assign(socket, assigns)}
     else
+      :not_found -> {:noreply, redirect_missing_game(socket)}
       _ -> {:noreply, socket}
     end
   end
@@ -328,6 +334,7 @@ defmodule Level10Web.GameLive do
   @spec discard(Card.t(), map(), map()) ::
           :ok
           | {:already_skipped, Player.t()}
+          | :not_found
           | :choose_skip_target
           | :invalid_stage
           | :not_your_turn
@@ -424,10 +431,9 @@ defmodule Level10Web.GameLive do
 
   defp maybe_table_cards(player_table, assigns) do
     if Enum.any?(player_table, fn {_, value} -> is_nil(value) end) do
-      false
+      :incomplete
     else
       Games.table_cards(assigns.join_code, assigns.player_id, player_table)
-      true
     end
   end
 

@@ -93,8 +93,11 @@ defmodule Level10Web.ScoringLive do
 
   def handle_event("mark_ready", _params, socket) do
     %{join_code: join_code, player_id: player_id} = socket.assigns
-    Games.mark_player_ready(join_code, player_id)
-    {:noreply, socket}
+
+    case Games.mark_player_ready(join_code, player_id) do
+      :ok -> {:noreply, socket}
+      :not_found -> {:noreply, redirect_missing_game(socket)}
+    end
   end
 
   @impl Phoenix.LiveView

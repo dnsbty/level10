@@ -81,6 +81,7 @@ defmodule Level10Web.GameChannel do
          :ok <- Games.add_to_table(join_code, player_id, table_id, position, cards) do
       {:reply, :ok, socket}
     else
+      :not_found -> {:reply, {:error, :not_found}, socket}
       :invalid_group -> {:reply, {:error, :invalid_group}, socket}
       :level_incomplete -> {:reply, {:error, :level_incomplete}, socket}
       :needs_to_draw -> {:reply, {:error, :needs_to_draw}, socket}
@@ -114,10 +115,13 @@ defmodule Level10Web.GameChannel do
     %{join_code: join_code, player_id: player_id} = socket.assigns
 
     with %Card{} = card <- Card.from_json(card),
-         :ok <- discard(card, socket.assigns, params) do
-      hand = Games.get_hand_for_player(join_code, player_id)
+         :ok <- discard(card, socket.assigns, params),
+         hand when is_list(hand) <- Games.get_hand_for_player(join_code, player_id) do
       {:reply, {:ok, %{hand: hand}}, socket}
     else
+      :not_found ->
+        {:reply, {:error, :not_found}, socket}
+
       nil ->
         {:reply, {:error, :no_card}, socket}
 
@@ -173,8 +177,11 @@ defmodule Level10Web.GameChannel do
 
   def handle_in("mark_ready", _params, socket) do
     %{join_code: join_code, player_id: player_id} = socket.assigns
-    Games.mark_player_ready(join_code, player_id)
-    {:noreply, socket}
+
+    case Games.mark_player_ready(join_code, player_id) do
+      :ok -> {:noreply, socket}
+      :not_found -> {:reply, {:error, :not_found}, socket}
+    end
   end
 
   def handle_in("put_device_token", %{"token" => device_token}, socket) do
@@ -188,12 +195,15 @@ defmodule Level10Web.GameChannel do
 
     if is_creator do
       Logger.info("Starting game #{join_code}")
-      Games.start_game(join_code)
+
+      case Games.start_game(join_code) do
+        :ok -> {:noreply, socket}
+        :not_found -> {:reply, {:error, :not_found}, socket}
+      end
     else
       Logger.warning("Non-creator tried to start game #{join_code}")
+      {:noreply, socket}
     end
-
-    {:noreply, socket}
   end
 
   def handle_in("table_cards", %{"table" => table}, socket) do
@@ -207,6 +217,9 @@ defmodule Level10Web.GameChannel do
     case Games.table_cards(join_code, player_id, table) do
       :ok ->
         {:reply, :ok, socket}
+
+      :not_found ->
+        {:reply, {:error, :not_found}, socket}
 
       :invalid_level ->
         {:reply, {:error, :invalid_level}, socket}
@@ -223,32 +236,39 @@ defmodule Level10Web.GameChannel do
   # current_state/2 will always return nil
   @dialyzer {:no_match, handle_info: 2}
   def handle_info(:after_join, socket) do
-    %{join_code: join_code, player_id: player_id} = socket.assigns
-    Games.subscribe(socket, player_id)
-    game = Games.get(join_code)
+    Games.subscribe(socket, socket.assigns.player_id)
 
-    presence = Games.list_presence(join_code)
-    push(socket, "presence_state", presence)
+    with_game(socket, fn game ->
+      %{join_code: join_code, player_id: player_id} = socket.assigns
 
-    is_creator = Games.creator(join_code).id == player_id
+      presence = Games.list_presence(join_code)
+      push(socket, "presence_state", presence)
 
-    skip_next_player = game.settings.skip_next_player || Game.remaining_player_count(game) < 3
+      is_creator = Game.creator(game).id == player_id
 
-    device_token = socket.assigns[:device_token]
-    if device_token, do: Games.put_device_token(join_code, player_id, device_token)
+      skip_next_player = game.settings.skip_next_player || Game.remaining_player_count(game) < 3
 
-    case current_state(game, player_id) do
-      nil ->
-        # This means the game is currently in the lobby stage, so only player
-        # list updates are needed
-        push(socket, "players_updated", %{players: game.players})
+      device_token = socket.assigns[:device_token]
+      if device_token, do: Games.put_device_token(join_code, player_id, device_token)
 
-      state ->
-        push(socket, "latest_state", state)
-    end
+      case current_state(game, player_id) do
+        nil ->
+          # This means the game is currently in the lobby stage, so only player
+          # list updates are needed
+          push(socket, "players_updated", %{players: game.players})
 
-    assigns = %{is_creator: is_creator, players: game.players, skip_next_player: skip_next_player}
-    {:noreply, assign(socket, assigns)}
+        state ->
+          push(socket, "latest_state", state)
+      end
+
+      assigns = %{
+        is_creator: is_creator,
+        players: game.players,
+        skip_next_player: skip_next_player
+      }
+
+      {:noreply, assign(socket, assigns)}
+    end)
   end
 
   def handle_info({:current_turn_drawn?, _}, socket) do
@@ -256,32 +276,34 @@ defmodule Level10Web.GameChannel do
   end
 
   def handle_info({:game_finished, winner}, socket) do
-    %{join_code: join_code, player_id: player_id} = socket.assigns
-    game = Games.get(join_code)
-    scores = Games.format_scores(game.scoring)
-    player = Enum.find(game.players, &(&1.id == player_id))
-    push(socket, "game_finished", %{round_winner: winner || player, scores: scores})
-    {:noreply, socket}
+    with_game(socket, fn game ->
+      player_id = socket.assigns.player_id
+      scores = Games.format_scores(game.scoring)
+      player = Enum.find(game.players, &(&1.id == player_id))
+      push(socket, "game_finished", %{round_winner: winner || player, scores: scores})
+      {:noreply, socket}
+    end)
   end
 
   def handle_info({:game_started, _}, socket) do
-    %{join_code: join_code, player_id: player_id} = socket.assigns
-    game = Games.get(join_code)
-    skip_next_player = game.settings.skip_next_player || MapSet.size(game.remaining_players) < 3
+    with_game(socket, fn game ->
+      player_id = socket.assigns.player_id
+      skip_next_player = game.settings.skip_next_player || MapSet.size(game.remaining_players) < 3
 
-    state = %{
-      current_player: game.current_player.id,
-      discard_top: List.first(game.discard_pile),
-      hand: game.hands[player_id],
-      levels: Games.format_levels(game.levels),
-      players: game.players,
-      settings: %{
-        skip_next_player: skip_next_player
+      state = %{
+        current_player: game.current_player.id,
+        discard_top: List.first(game.discard_pile),
+        hand: game.hands[player_id],
+        levels: Games.format_levels(game.levels),
+        players: game.players,
+        settings: %{
+          skip_next_player: skip_next_player
+        }
       }
-    }
 
-    push(socket, "game_started", state)
-    {:noreply, assign(socket, skip_next_player: skip_next_player)}
+      push(socket, "game_started", state)
+      {:noreply, assign(socket, skip_next_player: skip_next_player)}
+    end)
   end
 
   def handle_info({:hand_counts_updated, hand_counts}, socket) do
@@ -322,34 +344,36 @@ defmodule Level10Web.GameChannel do
   end
 
   def handle_info({:round_finished, winner}, socket) do
-    game = Games.get(socket.assigns.join_code)
-    scores = Games.format_scores(game.scoring)
-    push(socket, "round_finished", %{scores: scores, winner: winner})
-    {:noreply, socket}
+    with_game(socket, fn game ->
+      scores = Games.format_scores(game.scoring)
+      push(socket, "round_finished", %{scores: scores, winner: winner})
+      {:noreply, socket}
+    end)
   end
 
   def handle_info({:round_started, _}, socket) do
-    %{join_code: join_code, player_id: player_id} = socket.assigns
-    game = Games.get(join_code)
-    skip_next_player = game.settings.skip_next_player || MapSet.size(game.remaining_players) < 3
+    with_game(socket, fn game ->
+      player_id = socket.assigns.player_id
+      skip_next_player = game.settings.skip_next_player || MapSet.size(game.remaining_players) < 3
 
-    state = %{
-      current_player: game.current_player.id,
-      discard_top: List.first(game.discard_pile),
-      hand: game.hands[player_id],
-      hand_counts: Game.hand_counts(game),
-      levels: Games.format_levels(game.levels),
-      remaining_players: game.remaining_players,
-      round_number: game.current_round,
-      settings: %{
-        skip_next_player: skip_next_player
+      state = %{
+        current_player: game.current_player.id,
+        discard_top: List.first(game.discard_pile),
+        hand: game.hands[player_id],
+        hand_counts: Game.hand_counts(game),
+        levels: Games.format_levels(game.levels),
+        remaining_players: game.remaining_players,
+        round_number: game.current_round,
+        settings: %{
+          skip_next_player: skip_next_player
+        }
       }
-    }
 
-    push(socket, "round_started", state)
+      push(socket, "round_started", state)
 
-    assigns = %{skip_next_player: skip_next_player}
-    {:noreply, assign(socket, assigns)}
+      assigns = %{skip_next_player: skip_next_player}
+      {:noreply, assign(socket, assigns)}
+    end)
   end
 
   def handle_info({:skipped_players_updated, skipped_players}, socket) do
@@ -365,6 +389,16 @@ defmodule Level10Web.GameChannel do
   def handle_info(message, socket) do
     Logger.warning("Game channel received unrecognized message: #{inspect(message)}")
     {:noreply, socket}
+  end
+
+  @spec with_game(Phoenix.Socket.t(), (Game.t() -> result)) ::
+          result | {:stop, :normal, Phoenix.Socket.t()}
+        when result: term()
+  defp with_game(socket, fun) do
+    case Games.get(socket.assigns.join_code) do
+      :not_found -> {:stop, :normal, socket}
+      %Game{} = game -> fun.(game)
+    end
   end
 
   # Private
@@ -400,6 +434,7 @@ defmodule Level10Web.GameChannel do
   @spec discard(Card.t(), map(), map()) ::
           :ok
           | :already_skipped
+          | :not_found
           | :choose_skip_target
           | :invalid_stage
           | :not_your_turn
@@ -409,8 +444,9 @@ defmodule Level10Web.GameChannel do
 
     cond do
       skip_next ->
-        next_player = Games.get_next_player(join_code, player_id)
-        Games.skip_player(join_code, player_id, next_player.id)
+        with %Player{} = next_player <- Games.get_next_player(join_code, player_id) do
+          Games.skip_player(join_code, player_id, next_player.id)
+        end
 
       params["player_to_skip"] == nil ->
         :choose_skip_target

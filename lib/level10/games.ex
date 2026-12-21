@@ -41,9 +41,10 @@ defmodule Level10.Games do
           | :level_incomplete
           | :needs_to_draw
           | :not_your_turn
+          | :not_found
   def add_to_table(join_code, player_id, table_id, position, cards_to_add, timeout \\ 5000) do
-    GenServer.call(
-      via(join_code),
+    call_game(
+      join_code,
       {:add_to_table, {player_id, table_id, position, cards_to_add}},
       timeout
     )
@@ -67,9 +68,9 @@ defmodule Level10.Games do
   """
   @spec connect(Game.join_code(), Player.id()) :: :ok | :game_not_found | :player_not_found
   def connect(join_code, player_id) do
-    cond do
-      !exists?(join_code) -> :game_not_found
-      !player_exists?(join_code, player_id) -> :player_not_found
+    case call_game(join_code, {:player_exists?, player_id}, 5000) do
+      :not_found -> :game_not_found
+      false -> :player_not_found
       true -> :ok
     end
   end
@@ -165,14 +166,18 @@ defmodule Level10.Games do
   Deletes the specified player from the game. This is only allowed if the game
   is still in the lobby stage.
 
-  If the player is currently alone in the game, the game will be deleted as
-  well.
+  Leaving a missing game succeeds. Leaving as the last player deletes the game.
   """
   @spec delete_player(Game.join_code(), Player.id(), timeout()) ::
-          :ok | :already_started | :deleted
+          :ok | :already_started
   def delete_player(join_code, player_id, timeout \\ 5000) do
-    result = GenServer.call(via(join_code), {:delete_player, player_id}, timeout)
-    with :empty_game <- result, do: delete_game(join_code)
+    case call_game(join_code, {:delete_player, player_id}, timeout) do
+      :not_found -> :ok
+      :empty_game -> delete_game(join_code)
+      result -> result
+    end
+  catch
+    :exit, {:noproc, {GenServer, :stop, _}} -> :ok
   end
 
   @doc """
@@ -185,9 +190,9 @@ defmodule Level10.Games do
 
   """
   @spec discard_card(Game.join_code(), Player.id(), Card.t(), timeout()) ::
-          :ok | :invalid_stage | :needs_to_draw | :not_your_turn
+          :ok | :invalid_stage | :needs_to_draw | :not_your_turn | :not_found
   def discard_card(join_code, player_id, card, timeout \\ 5000) do
-    GenServer.call(via(join_code), {:discard, {player_id, card}}, timeout)
+    call_game(join_code, {:discard, {player_id, card}}, timeout)
   end
 
   @doc """
@@ -210,8 +215,9 @@ defmodule Level10.Games do
           | :invalid_stage
           | :not_your_turn
           | :skip
+          | :not_found
   def draw_card(join_code, player_id, source, timeout \\ 5000) do
-    GenServer.call(via(join_code), {:draw, {player_id, source}}, timeout)
+    call_game(join_code, {:draw, {player_id, source}}, timeout)
   end
 
   @doc """
@@ -350,9 +356,9 @@ defmodule Level10.Games do
       %Game{}
 
   """
-  @spec get(Game.join_code(), timeout()) :: Game.t()
+  @spec get(Game.join_code(), timeout()) :: Game.t() | :not_found
   def get(join_code, timeout \\ 5000) do
-    GenServer.call(via(join_code), :get, timeout)
+    call_game(join_code, :get, timeout)
   end
 
   @doc """
@@ -386,9 +392,10 @@ defmodule Level10.Games do
   @spec get_for_player(Game.join_code(), Player.id() | nil, timeout()) ::
           Game.t() | {:error, :not_found}
   def get_for_player(join_code, player_id \\ nil, timeout \\ 5000) do
-    GenServer.call(via(join_code), {:get_for_player, player_id}, timeout)
-  catch
-    :exit, {:noproc, {GenServer, :call, _}} -> {:error, :not_found}
+    case call_game(join_code, {:get_for_player, player_id}, timeout) do
+      :not_found -> {:error, :not_found}
+      game -> game
+    end
   end
 
   @doc """
@@ -416,9 +423,10 @@ defmodule Level10.Games do
       [%Card{color: :green, value: :twelve}, %Card{color: :blue, value: :nine}, ...]
 
   """
-  @spec get_hand_for_player(Game.join_code(), Player.id(), timeout()) :: list(Card.t())
+  @spec get_hand_for_player(Game.join_code(), Player.id(), timeout()) ::
+          list(Card.t()) | :not_found
   def get_hand_for_player(join_code, player_id, timeout \\ 5000) do
-    GenServer.call(via(join_code), {:hand, player_id}, timeout)
+    call_game(join_code, {:hand, player_id}, timeout)
   end
 
   @doc """
@@ -451,9 +459,9 @@ defmodule Level10.Games do
       %Player{id: "27aada8a-a9d4-4b00-a306-92d1e507a3cd"}
 
   """
-  @spec get_next_player(Game.join_code(), Player.id(), timeout()) :: Player.t()
+  @spec get_next_player(Game.join_code(), Player.id(), timeout()) :: Player.t() | :not_found
   def get_next_player(join_code, player_id, timeout \\ 5000) do
-    GenServer.call(via(join_code), {:next_player, player_id}, timeout)
+    call_game(join_code, {:next_player, player_id}, timeout)
   end
 
   @doc """
@@ -601,11 +609,7 @@ defmodule Level10.Games do
   @spec join_game(Game.join_code(), Player.t(), timeout()) ::
           :ok | :already_started | :full | :not_found
   def join_game(join_code, player, timeout \\ 5000) do
-    if exists?(join_code) do
-      GenServer.call(via(join_code), {:join, player}, timeout)
-    else
-      :not_found
-    end
+    call_game(join_code, {:join, player}, timeout)
   end
 
   @doc """
@@ -657,9 +661,9 @@ defmodule Level10.Games do
   Stores in the game state that the specified player is ready to move on to the
   next stage of the game.
   """
-  @spec mark_player_ready(Game.join_code(), Player.id()) :: :ok
+  @spec mark_player_ready(Game.join_code(), Player.id()) :: :ok | :not_found
   def mark_player_ready(join_code, player_id) do
-    GenServer.cast(via(join_code), {:player_ready, player_id})
+    cast_game(join_code, {:player_ready, player_id})
   end
 
   @doc """
@@ -737,17 +741,17 @@ defmodule Level10.Games do
 
   """
   @spec skip_player(Game.join_code(), Player.id(), Player.id(), timeout()) ::
-          :ok | :already_skipped | :invalid_stage | :needs_to_draw | :not_your_turn
+          :ok | :already_skipped | :invalid_stage | :needs_to_draw | :not_your_turn | :not_found
   def skip_player(join_code, player_id, player_to_skip, timeout \\ 5000) do
-    GenServer.call(via(join_code), {:skip_player, {player_id, player_to_skip}}, timeout)
+    call_game(join_code, {:skip_player, {player_id, player_to_skip}}, timeout)
   end
 
   @doc """
   Start the game.
   """
-  @spec start_game(Game.join_code()) :: :ok
+  @spec start_game(Game.join_code()) :: :ok | :not_found
   def start_game(join_code) do
-    GenServer.cast(via(join_code), :start_game)
+    cast_game(join_code, :start_game)
   end
 
   @doc """
@@ -789,9 +793,15 @@ defmodule Level10.Games do
   Set the given player's table to the given cards.
   """
   @spec table_cards(Game.join_code(), Player.id(), Game.player_table(), timeout()) ::
-          :ok | :already_set | :invalid_level | :invalid_stage | :needs_to_draw | :not_your_turn
+          :ok
+          | :already_set
+          | :invalid_level
+          | :invalid_stage
+          | :needs_to_draw
+          | :not_your_turn
+          | :not_found
   def table_cards(join_code, player_id, player_table, timeout \\ 5000) do
-    GenServer.call(via(join_code), {:table_cards, {player_id, player_table}}, timeout)
+    call_game(join_code, {:table_cards, {player_id, player_table}}, timeout)
   end
 
   @doc """
@@ -842,6 +852,23 @@ defmodule Level10.Games do
 
       {:error, {:already_started, _pid}} ->
         do_create_game(player, settings, attempts_remaining - 1)
+    end
+  end
+
+  # Only a missing game is recoverable. Let timeouts and server failures propagate.
+  @spec call_game(Game.join_code(), term(), timeout()) :: term()
+  defp call_game(join_code, request, timeout) do
+    GenServer.call(via(join_code), request, timeout)
+  catch
+    :exit, {:noproc, {GenServer, :call, _}} -> :not_found
+  end
+
+  # Casting directly to a missing registered name silently returns :ok.
+  @spec cast_game(Game.join_code(), term()) :: :ok | :not_found
+  defp cast_game(join_code, request) do
+    case GenServer.whereis(via(join_code)) do
+      nil -> :not_found
+      pid -> GenServer.cast(pid, request)
     end
   end
 

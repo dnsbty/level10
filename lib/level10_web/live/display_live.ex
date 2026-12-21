@@ -35,18 +35,8 @@ defmodule Level10Web.DisplayLive do
     {:noreply, assign(socket, game_over: true, round_winner: winner)}
   end
 
-  def handle_info({:game_started, _}, socket) do
-    game = Games.get(socket.assigns.join_code)
-
-    assigns = %{
-      discard_top: Game.top_discarded_card(game),
-      game: game,
-      hand_counts: Game.hand_counts(game),
-      levels: game.levels,
-      stage: game.current_stage
-    }
-
-    {:noreply, assign(socket, assigns)}
+  def handle_info({event, _}, socket) when event in [:game_started, :round_started] do
+    refresh_game(socket, nil)
   end
 
   def handle_info({:hand_counts_updated, hand_counts}, socket) do
@@ -68,21 +58,7 @@ defmodule Level10Web.DisplayLive do
   end
 
   def handle_info({:round_finished, winner}, socket) do
-    game = Games.get(socket.assigns.game.join_code)
-    players = Game.players_by_score(game)
-    assigns = %{game: game, players: players, round_winner: winner, stage: game.current_stage}
-    {:noreply, assign(socket, assigns)}
-  end
-
-  def handle_info({:round_started, _}, socket) do
-    game = Games.get(socket.assigns.game.join_code)
-
-    levels =
-      for {player_id, level} <- game.levels,
-          do: {player_id, Levels.by_number(level)},
-          into: %{}
-
-    {:noreply, assign(socket, game: game, levels: levels, stage: game.current_stage)}
+    refresh_game(socket, winner)
   end
 
   def handle_info({:table_updated, table}, socket) do
@@ -100,23 +76,33 @@ defmodule Level10Web.DisplayLive do
   @impl true
   def handle_params(%{"join_code" => join_code}, _url, socket) do
     case Games.get_for_player(join_code) do
-      {:error, :not_found} -> {:noreply, LiveHelpers.redirect_missing_game(socket)}
-      %Game{} = game -> observe_game(socket, game)
+      {:error, :not_found} ->
+        {:noreply, LiveHelpers.redirect_missing_game(socket)}
+
+      %Game{} = game ->
+        Games.subscribe(join_code, :display)
+        observe_game(socket, game, nil)
     end
   end
 
   def handle_params(_, _, socket), do: {:noreply, socket}
 
-  @spec observe_game(Phoenix.LiveView.Socket.t(), Game.t()) ::
+  @spec refresh_game(Phoenix.LiveView.Socket.t(), Level10.Games.Player.t() | nil) ::
           {:noreply, Phoenix.LiveView.Socket.t()}
-  defp observe_game(socket, game) do
-    join_code = game.join_code
-    Games.subscribe(join_code, :display)
+  defp refresh_game(socket, winner) do
+    case Games.get_for_player(socket.assigns.game.join_code) do
+      {:error, :not_found} -> {:noreply, LiveHelpers.redirect_missing_game(socket)}
+      %Game{} = game -> observe_game(socket, game, winner)
+    end
+  end
 
+  @spec observe_game(Phoenix.LiveView.Socket.t(), Game.t(), Level10.Games.Player.t() | nil) ::
+          {:noreply, Phoenix.LiveView.Socket.t()}
+  defp observe_game(socket, game, winner) do
     assigns = %{
       game: game,
       players: game.players,
-      presence: Games.list_presence(join_code),
+      presence: Games.list_presence(game.join_code),
       stage: game.current_stage
     }
 
@@ -133,14 +119,18 @@ defmodule Level10Web.DisplayLive do
 
           new = %{
             levels: levels,
-            hand_counts: Game.hand_counts(game),
+            hand_counts: game.hand_counts,
             discard_top: Game.top_discarded_card(game)
           }
 
           Map.merge(assigns, new)
 
         :score ->
-          new = %{players: Game.players_by_score(game), round_winner: Game.round_winner(game)}
+          new = %{
+            players: Game.players_by_score(game),
+            round_winner: winner || Game.round_winner(game)
+          }
+
           Map.merge(assigns, new)
       end
 
