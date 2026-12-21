@@ -31,7 +31,10 @@ defmodule Level10Web.GameLive do
       turn = game.current_player
       has_drawn_card = if turn.id == player_id, do: game.current_turn_drawn?, else: false
       raw_hand = game.hands[player_id]
-      [new_card | unsorted_hand] = if has_drawn_card, do: raw_hand, else: [nil | raw_hand]
+
+      {new_card, unsorted_hand} =
+        if has_drawn_card, do: List.pop_at(raw_hand, 0), else: {nil, raw_hand}
+
       levels = parse_levels(game.levels)
       player_level = levels[player_id]
       table = game.table

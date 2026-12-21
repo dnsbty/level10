@@ -8,9 +8,7 @@ defmodule Level10Web.GameLiveTest do
 
   @endpoint Level10Web.Endpoint
 
-  test "choosing a skip target leaves the next player free to play" do
-    code = "SKIP"
-
+  setup %{code: code} do
     [host, second, third] =
       for name <- ~w(Alice Bob Carol), do: %Player{id: Ecto.UUID.generate(), name: name}
 
@@ -28,7 +26,46 @@ defmodule Level10Web.GameLiveTest do
     :ok = Games.join_game(code, second)
     :ok = Games.join_game(code, third)
     :ok = Games.start_game(code)
+    %{server: server}
+  end
 
+  @tag code: "WINS"
+  test "the winner can reload after playing their last card onto the table", %{
+    server: server,
+    code: code
+  } do
+    last_card = Card.new(:one, :yellow)
+
+    game =
+      :sys.replace_state(server, fn game ->
+        id = game.current_player.id
+
+        groups = %{
+          0 => Enum.map([:red, :blue, :green], &Card.new(:one, &1)),
+          1 => Enum.map([:red, :blue, :green], &Card.new(:two, &1))
+        }
+
+        %{
+          game
+          | current_turn_drawn?: true,
+            hands: Map.put(game.hands, id, [last_card]),
+            table: %{id => groups}
+        }
+      end)
+
+    player = game.current_player
+    :ok = Games.add_to_table(code, player.id, player.id, 0, [last_card])
+
+    conn = Plug.Test.init_test_session(build_conn(), user_id: player.id, user_name: player.name)
+    {:ok, view, html} = live(conn, "/game/#{code}")
+
+    assert html =~ "You won the current round."
+    assert has_element?(view, "[role=dialog]", "You won the current round.")
+    refute has_element?(view, "[phx-value-position=new]")
+  end
+
+  @tag code: "SKIP"
+  test "choosing a skip target leaves the next player free to play", %{server: server, code: code} do
     game =
       :sys.replace_state(server, fn game ->
         %{game | draw_pile: [Card.new(:skip) | game.draw_pile]}
