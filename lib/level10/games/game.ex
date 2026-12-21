@@ -587,7 +587,10 @@ defmodule Level10.Games.Game do
           |> put_stage(:play)
           |> increment_current_turn()
 
-        {:ok, game}
+        case game do
+          :invalid_stage -> :game_over
+          %__MODULE__{} -> {:ok, game}
+        end
 
       :game_over ->
         :game_over
@@ -671,8 +674,14 @@ defmodule Level10.Games.Game do
     |> Enum.at(position)
   end
 
-  @spec increment_current_turn(t()) :: t()
-  defp increment_current_turn(game) do
+  # The first pass consumes skips. A second pass must find a player if anyone remains.
+  @spec increment_current_turn(t()) :: t() | :invalid_stage
+  defp increment_current_turn(game), do: advance_turn(game, 2 * length(game.players))
+
+  @spec advance_turn(t(), non_neg_integer()) :: t() | :invalid_stage
+  defp advance_turn(_game, 0), do: :invalid_stage
+
+  defp advance_turn(game, attempts) do
     %{current_round: round, current_turn: turn, players: players} = game
     total_players = length(players)
     new_turn = turn + 1
@@ -684,14 +693,14 @@ defmodule Level10.Games.Game do
 
     cond do
       player.id not in game.remaining_players ->
-        increment_current_turn(game)
+        advance_turn(game, attempts - 1)
 
       player.id in game.skipped_players ->
         skipped_players = MapSet.delete(game.skipped_players, player.id)
 
         game
         |> update(skipped_players: skipped_players)
-        |> increment_current_turn()
+        |> advance_turn(attempts - 1)
 
       true ->
         game

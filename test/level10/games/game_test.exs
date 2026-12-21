@@ -277,6 +277,21 @@ defmodule Level10.Games.GameTest do
       assert %NaiveDateTime{} = result.updated_at
     end
 
+    test "rejects a discard when no remaining player is on the roster", fixture do
+      for remaining <- [MapSet.new(), MapSet.new(["gone"])] do
+        game = %{fixture.game | remaining_players: remaining}
+        assert :invalid_stage = Game.discard(game, fixture.card)
+      end
+    end
+
+    test "consumes all skips before giving the next player a turn", fixture do
+      game = %{fixture.game | skipped_players: fixture.game.remaining_players}
+      result = Game.discard(game, fixture.card)
+      assert result.current_player == @player2
+      assert result.current_turn == 5
+      assert MapSet.size(result.skipped_players) == 0
+    end
+
     test "updates to the next player's turn", fixture do
       result = Game.discard(fixture.game, fixture.card)
 
@@ -821,6 +836,10 @@ defmodule Level10.Games.GameTest do
   end
 
   describe "start_round/1" do
+    test "does not start a round without any remaining players" do
+      assert :game_over = Game.start_round(@game)
+    end
+
     test "resets everything and increments the round number" do
       game = %Game{
         current_round: 4,
