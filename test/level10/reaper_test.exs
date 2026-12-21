@@ -24,19 +24,41 @@ defmodule Level10.ReaperTest do
   end
 
   setup do
-    {:ok, _} =
-      Horde.DynamicSupervisor.start_link(
-        name: ReapSupervisor,
-        strategy: :one_for_one,
-        members: :auto
-      )
+    start_supervised!({Horde.Registry, name: ReapRegistry, keys: :unique, members: :auto})
 
-    {:ok, _} = Horde.Registry.start_link(name: ReapRegistry, keys: :unique, members: :auto)
+    start_supervised!(
+      {Horde.DynamicSupervisor, name: ReapSupervisor, strategy: :one_for_one, members: :auto}
+    )
+
     :ok
   end
 
   describe "perform_reaping/1" do
     @one_hour 60 * 60
+
+    for timing <- [:before_activity_check, :before_deletion] do
+      test "continues cleanup if a game stops #{timing}" do
+        {:ok, gone} = Horde.DynamicSupervisor.start_child(ReapSupervisor, game_spec("GONE"))
+        {:ok, idle} = Horde.DynamicSupervisor.start_child(ReapSupervisor, game_spec("IDLE"))
+        for pid <- [gone, idle], do: :sys.replace_state(pid, &%{&1 | updated_at: nil})
+
+        # Control the supervisor snapshot and pause the scan at the last activity check.
+        parent = self()
+        task = Task.async(fn -> Reaper.perform_reaping(parent) end)
+        assert_receive {:"$gen_call", from, :which_children}
+        children = for pid <- [gone, idle, parent], do: {:undefined, pid, :worker, [GameServer]}
+
+        if unquote(timing) == :before_activity_check, do: GenServer.stop(gone)
+        GenServer.reply(from, children)
+
+        assert_receive {:"$gen_call", last, :active?}
+        if unquote(timing) == :before_deletion, do: GenServer.stop(gone)
+        GenServer.reply(last, true)
+
+        assert :ok = Task.await(task)
+        refute Process.alive?(idle)
+      end
+    end
 
     test "deletes any games that haven't been updated recently" do
       now = NaiveDateTime.utc_now()

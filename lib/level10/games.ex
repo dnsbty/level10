@@ -140,7 +140,7 @@ defmodule Level10.Games do
   end
 
   @doc """
-  Delete a game.
+  Delete a game. If the given PID has already stopped, deletion succeeds.
 
   ## Examples
 
@@ -156,6 +156,8 @@ defmodule Level10.Games do
 
   def delete_game(pid, reason, timeout) when is_pid(pid) do
     GenServer.stop(pid, reason, timeout)
+  catch
+    :exit, {:noproc, {GenServer, :stop, _}} -> :ok
   end
 
   def delete_game(join_code, reason, timeout) do
@@ -616,8 +618,8 @@ defmodule Level10.Games do
   end
 
   @doc """
-  Lists the games that haven't been updated recently (as determined by the
-  `@max_active_time` attribute in `GameServer`
+  Lists games that have been inactive longer than `GameServer` allows.
+  Skips games that stop during the scan.
 
   ## Examples
 
@@ -625,12 +627,20 @@ defmodule Level10.Games do
       [#PID<0.2131.0>, #PID<0.2543.0>, #PID<0.2653.0>]
 
   """
-  @spec list_inactive_games :: list(pid)
+  @spec list_inactive_games(Supervisor.supervisor()) :: [pid()]
   def list_inactive_games(supervisor \\ GameSupervisor) do
     for {_, pid, _, _} <- Supervisor.which_children(supervisor),
-        !GenServer.call(pid, :active?, 5000) do
-      pid
-    end
+        is_pid(pid),
+        inactive?(pid),
+        do: pid
+  end
+
+  # A game can stop after the supervisor lists it or while the call is pending.
+  @spec inactive?(pid()) :: boolean()
+  defp inactive?(pid) do
+    GenServer.call(pid, :active?, 5000) == false
+  catch
+    :exit, {reason, {GenServer, :call, _}} when reason in [:noproc, :normal, :shutdown] -> false
   end
 
   @doc """

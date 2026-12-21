@@ -35,7 +35,7 @@ defmodule Level10.Reaper do
   @doc """
   Deletes all inactive games.
   """
-  @spec perform_reaping(supervisor :: module) :: :ok
+  @spec perform_reaping(Supervisor.supervisor()) :: :ok
   def perform_reaping(supervisor \\ GameSupervisor) do
     deletion_tasks =
       for pid <- Games.list_inactive_games(supervisor) do
@@ -44,7 +44,7 @@ defmodule Level10.Reaper do
 
     StateHandoff.reap()
     results = Task.await_many(deletion_tasks)
-    Logger.info("Reaper deleted #{length(results)} inactive games")
+    Logger.info("Reaper finished cleanup for #{length(results)} inactive games")
   end
 
   # Private
