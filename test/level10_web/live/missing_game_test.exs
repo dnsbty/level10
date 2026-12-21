@@ -5,7 +5,7 @@ defmodule Level10Web.MissingGameTest do
 
   @endpoint Level10Web.Endpoint
 
-  for path <- ~w(/scores/F5IK /game/F5IK /display/F5IK) do
+  for path <- ~w(/scores/F5IK /game/F5IK /display/F5IK /wait/F5IK) do
     test "redirects home with an explanation for #{path}" do
       assert {:error,
               {:redirect, %{to: "/", flash: %{"error" => "This game is no longer available."}}}} =

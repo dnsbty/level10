@@ -7,6 +7,7 @@ defmodule Level10Web.LobbyLive do
   use Level10Web, :live_view
   import Level10Web.LiveHelpers
   alias Level10.Games
+  alias Level10.Games.Game
   alias Level10.Games.Settings
   alias Level10Web.LobbyComponents
   require Logger
@@ -33,23 +34,23 @@ defmodule Level10Web.LobbyLive do
     {:noreply, socket}
   end
 
-  def handle_params(params, _url, %{assigns: %{live_action: :wait}} = socket) do
-    case params do
-      %{"join_code" => join_code} ->
-        player_id = socket.assigns.player.id
-        Games.subscribe(join_code, player_id)
+  def handle_params(%{"join_code" => join_code}, _url, %{assigns: %{live_action: :wait}} = socket) do
+    player_id = socket.assigns.player.id
+    Games.subscribe(join_code, player_id)
 
+    case Games.get_for_player(join_code) do
+      {:error, :not_found} ->
+        {:noreply, redirect_missing_game(socket)}
+
+      %Game{} = game ->
         assigns = %{
-          is_creator: socket.assigns.is_creator || Games.creator(join_code).id == player_id,
+          is_creator: Game.creator(game).id == player_id,
           join_code: join_code,
-          players: socket.assigns.players || Games.get_players(join_code),
+          players: game.players,
           presence: socket.assigns.presence || Games.list_presence(join_code)
         }
 
         {:noreply, assign(socket, assigns)}
-
-      _ ->
-        {:noreply, socket}
     end
   end
 
