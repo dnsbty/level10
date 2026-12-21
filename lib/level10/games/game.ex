@@ -96,10 +96,7 @@ defmodule Level10.Games.Game do
          {:current_turn_drawn?, true} <- {:current_turn_drawn?, game.current_turn_drawn?},
          {:level_complete?, true} <- {:level_complete?, level_complete?(game, current_player_id)},
          group when is_list(group) <- get_group(game.table, group_player_id, position),
-         hand when is_list(hand) <- game.hands[current_player_id],
-         true <- is_list(cards_to_add) and Enum.all?(cards_to_add, &is_struct(&1, Card)),
-         remaining_hand = hand -- cards_to_add,
-         true <- length(remaining_hand) + length(cards_to_add) == length(hand),
+         {:ok, remaining_hand} <- remove_owned_cards(game.hands[current_player_id], cards_to_add),
          new_group = group ++ cards_to_add,
          {required_type, _} <- group_requirement(game, group_player_id, position),
          true <- Levels.valid_group?(requirement, new_group) do
@@ -110,6 +107,7 @@ defmodule Level10.Games.Game do
       {:ok, update(game, hands: hands, table: table)}
     else
       nil -> :invalid_group
+      :error -> :invalid_group
       false -> :invalid_group
       stage when stage in [:lobby, :finish, :score] -> :invalid_stage
       {:current_turn_drawn?, false} -> :needs_to_draw
@@ -497,7 +495,8 @@ defmodule Level10.Games.Game do
   end
 
   @doc """
-  Set a player's table to the given cards
+  Set a player's table to the given cards. Returns `:invalid_level` unless
+  the player holds every requested copy across all groups.
   """
   @spec set_player_table(t(), Player.id(), player_table()) ::
           t() | :already_set | :invalid_level | :invalid_stage | :needs_to_draw | :not_your_turn
@@ -507,18 +506,19 @@ defmodule Level10.Games.Game do
          {:drawn, true} <- {:drawn, game.current_turn_drawn?},
          nil <- Map.get(game.table, player_id),
          {level_number, _} <- game.scoring[player_id],
-         true <- Levels.valid_level?(level_number, player_table) do
+         true <- Levels.valid_level?(level_number, player_table),
+         cards_used = Enum.flat_map(player_table, fn {_, cards} -> cards end),
+         {:ok, player_hand} <- remove_owned_cards(game.hands[player_id], cards_used) do
       # sort the table so that runs will show up as expected
       sorted_player_table = Levels.sort_for_level(level_number, player_table)
 
       table = Map.put(game.table, player_id, sorted_player_table)
-      cards_used = Enum.reduce(player_table, [], fn {_, cards}, acc -> acc ++ cards end)
-      player_hand = game.hands[player_id] -- cards_used
       hands = Map.put(game.hands, player_id, player_hand)
       update(game, hands: hands, table: table)
     else
       stage when stage in [:finish, :lobby, :score] -> :invalid_stage
       player_id when is_binary(player_id) -> :not_your_turn
+      :error -> :invalid_level
       false -> :invalid_level
       {:drawn, false} -> :needs_to_draw
       _ -> :already_set
@@ -782,6 +782,18 @@ defmodule Level10.Games.Game do
   @spec put_new_discard(t()) :: t()
   defp put_new_discard(%{draw_pile: [top_card | rest]} = game) do
     update(game, discard_pile: [top_card], draw_pile: rest)
+  end
+
+  # List subtraction removes one matching copy per requested card.
+  @spec remove_owned_cards(cards(), cards()) :: {:ok, cards()} | :error
+  defp remove_owned_cards(hand, cards) do
+    with true <- is_list(hand) and is_list(cards) and Enum.all?(cards, &is_struct(&1, Card)),
+         remaining = hand -- cards,
+         true <- length(remaining) + length(cards) == length(hand) do
+      {:ok, remaining}
+    else
+      false -> :error
+    end
   end
 
   @spec reshuffle_deck(t()) :: t()

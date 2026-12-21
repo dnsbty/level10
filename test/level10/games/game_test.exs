@@ -671,6 +671,27 @@ defmodule Level10.Games.GameTest do
       assert %NaiveDateTime{} = game.updated_at
     end
 
+    test "rejects a valid level when a card is missing or reused across groups" do
+      ones = for color <- [:blue, :green, :red], do: Card.new(:one, color)
+      twos = for color <- [:blue, :green, :red], do: Card.new(:two, color)
+
+      game = %{
+        @game
+        | current_stage: :play,
+          current_turn_drawn?: true,
+          hands: %{@player1.id => ones ++ twos},
+          scoring: %{@player1.id => {1, 0}},
+          table: %{}
+      }
+
+      missing = List.replace_at(ones, 0, Card.new(:one, :yellow))
+
+      assert :invalid_level ==
+               Game.set_player_table(game, @player1.id, %{0 => missing, 1 => twos})
+
+      assert :invalid_level == Game.set_player_table(game, @player1.id, %{0 => ones, 1 => ones})
+    end
+
     test "returns an error if the player hasn't drawn yet" do
       game = %{@game | current_player: @player1, current_stage: :play, current_turn_drawn?: false}
       assert :needs_to_draw == Game.set_player_table(game, @player1.id, [@card])
