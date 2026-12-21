@@ -57,6 +57,17 @@ defmodule Level10Web.GameChannelTest do
       %{server: server, host: host}
     end
 
+    @tag code: "WAIT"
+    test "an early skip cannot block the lobby", %{code: code, host: host} do
+      socket = socket(Level10Web.UserSocket, "player", %{player_id: host.id})
+      {:ok, _, channel} = subscribe_and_join(socket, GameChannel, "game:" <> code)
+      assert_push "players_updated", _, 1000
+      ref = push(channel, "discard", %{"card" => %{"color" => "black", "value" => "skip"}})
+      assert_reply ref, :error, :invalid_stage, 1000
+      assert Games.get(code).current_stage == :lobby
+      :ok = Games.delete_game(code)
+    end
+
     @tag capture_log: true, code: "SLOW"
     test "a late discard refreshes the player's hand without replaying the move", %{
       server: server,

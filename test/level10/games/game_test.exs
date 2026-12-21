@@ -458,6 +458,10 @@ defmodule Level10.Games.GameTest do
       %{game: game}
     end
 
+    test "rejects a skip lookup before play starts" do
+      assert :invalid_stage = Game.next_player(@game, @player1.id)
+    end
+
     test "returns the player whose turn will be after the specified player", fixtures do
       assert Game.next_player(fixtures.game, @player1.id) == @player2
     end

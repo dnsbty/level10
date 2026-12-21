@@ -335,18 +335,22 @@ defmodule Level10.Games.Game do
   Get the player whose turn will come after the specified player during the
   current round. This function is used mostly for getting the player to be
   skipped for games that are set to not allow players to choose whom they wish
-  to skip.
+  to skip. Returns `:invalid_stage` if no turn can be assigned.
 
   ## Examples
 
       iex> next_player(%Game{}, "b1bbeda1-c6b5-42dd-b0e1-8bed3273dfab")
       %Player{}
   """
-  @spec next_player(t(), Player.id()) :: Player.t()
+  @spec next_player(t(), Player.id()) :: Player.t() | :invalid_stage
   def next_player(game, player_id) do
-    total_players = length(game.players)
-    index = Enum.find_index(game.players, fn %{id: id} -> id == player_id end)
-    next_player(game.players, index, total_players, game.remaining_players)
+    case Enum.split_while(game.players, &(&1.id != player_id)) do
+      {_, []} ->
+        :invalid_stage
+
+      {before, [current | rest]} ->
+        Enum.find(rest ++ before ++ [current], :invalid_stage, &(&1.id in game.remaining_players))
+    end
   end
 
   @doc """
@@ -729,19 +733,6 @@ defmodule Level10.Games.Game do
     |> Stream.concat(skips)
     |> Stream.concat(wilds)
     |> Enum.shuffle()
-  end
-
-  @spec next_player(list(Player.t()), non_neg_integer(), non_neg_integer(), MapSet.t(Player.t())) ::
-          Player.t()
-  defp next_player(players, previous_index, total_players, remaining_players) do
-    index = rem(previous_index + 1, total_players)
-    player = Enum.at(players, index)
-
-    if player.id in remaining_players do
-      player
-    else
-      next_player(players, index, total_players, remaining_players)
-    end
   end
 
   @spec put_empty_scores(t()) :: t()

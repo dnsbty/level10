@@ -462,7 +462,7 @@ defmodule Level10.Games do
 
   """
   @spec get_next_player(Game.join_code(), Player.id(), timeout()) ::
-          Player.t() | :not_found | :timeout
+          Player.t() | :not_found | :invalid_stage | :timeout
   def get_next_player(join_code, player_id, timeout \\ 5000) do
     call_with_timeout_result(join_code, {:next_player, player_id}, timeout)
   end
