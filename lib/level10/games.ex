@@ -181,7 +181,9 @@ defmodule Level10.Games do
   end
 
   @doc """
-  Discard a card from the player's hand
+  Discard a card from the player's hand.
+
+  A `:timeout` leaves the outcome unknown. Refresh the game before making another move.
 
   ## Examples
 
@@ -190,9 +192,9 @@ defmodule Level10.Games do
 
   """
   @spec discard_card(Game.join_code(), Player.id(), Card.t(), timeout()) ::
-          :ok | :invalid_stage | :needs_to_draw | :not_your_turn | :not_found
+          :ok | :invalid_stage | :needs_to_draw | :not_your_turn | :not_found | :timeout
   def discard_card(join_code, player_id, card, timeout \\ 5000) do
-    call_game(join_code, {:discard, {player_id, card}}, timeout)
+    call_with_timeout_result(join_code, {:discard, {player_id, card}}, timeout)
   end
 
   @doc """
@@ -356,9 +358,9 @@ defmodule Level10.Games do
       %Game{}
 
   """
-  @spec get(Game.join_code(), timeout()) :: Game.t() | :not_found
+  @spec get(Game.join_code(), timeout()) :: Game.t() | :not_found | :timeout
   def get(join_code, timeout \\ 5000) do
-    call_game(join_code, :get, timeout)
+    call_with_timeout_result(join_code, :get, timeout)
   end
 
   @doc """
@@ -378,7 +380,7 @@ defmodule Level10.Games do
   @doc """
   Returns the game with the information necessary for displaying it to a player.
 
-  Returns `{:error, :not_found}` if the game process is gone.
+  Returns `{:error, :not_found}` if the game is gone or `{:error, :timeout}` if it did not reply.
 
   This strips out a lot of the heavy elements of the game struct including the draw and discard
   piles, and all of the player hands except for the hand for the player ID specified.
@@ -390,10 +392,10 @@ defmodule Level10.Games do
 
   """
   @spec get_for_player(Game.join_code(), Player.id() | nil, timeout()) ::
-          Game.t() | {:error, :not_found}
+          Game.t() | {:error, :not_found | :timeout}
   def get_for_player(join_code, player_id \\ nil, timeout \\ 5000) do
-    case call_game(join_code, {:get_for_player, player_id}, timeout) do
-      :not_found -> {:error, :not_found}
+    case call_with_timeout_result(join_code, {:get_for_player, player_id}, timeout) do
+      error when error in [:not_found, :timeout] -> {:error, error}
       game -> game
     end
   end
@@ -424,9 +426,9 @@ defmodule Level10.Games do
 
   """
   @spec get_hand_for_player(Game.join_code(), Player.id(), timeout()) ::
-          list(Card.t()) | :not_found
+          list(Card.t()) | :not_found | :timeout
   def get_hand_for_player(join_code, player_id, timeout \\ 5000) do
-    call_game(join_code, {:hand, player_id}, timeout)
+    call_with_timeout_result(join_code, {:hand, player_id}, timeout)
   end
 
   @doc """
@@ -459,9 +461,10 @@ defmodule Level10.Games do
       %Player{id: "27aada8a-a9d4-4b00-a306-92d1e507a3cd"}
 
   """
-  @spec get_next_player(Game.join_code(), Player.id(), timeout()) :: Player.t() | :not_found
+  @spec get_next_player(Game.join_code(), Player.id(), timeout()) ::
+          Player.t() | :not_found | :timeout
   def get_next_player(join_code, player_id, timeout \\ 5000) do
-    call_game(join_code, {:next_player, player_id}, timeout)
+    call_with_timeout_result(join_code, {:next_player, player_id}, timeout)
   end
 
   @doc """
@@ -741,9 +744,15 @@ defmodule Level10.Games do
 
   """
   @spec skip_player(Game.join_code(), Player.id(), Player.id(), timeout()) ::
-          :ok | :already_skipped | :invalid_stage | :needs_to_draw | :not_your_turn | :not_found
+          :ok
+          | :already_skipped
+          | :invalid_stage
+          | :needs_to_draw
+          | :not_your_turn
+          | :not_found
+          | :timeout
   def skip_player(join_code, player_id, player_to_skip, timeout \\ 5000) do
-    call_game(join_code, {:skip_player, {player_id, player_to_skip}}, timeout)
+    call_with_timeout_result(join_code, {:skip_player, {player_id, player_to_skip}}, timeout)
   end
 
   @doc """
@@ -855,7 +864,17 @@ defmodule Level10.Games do
     end
   end
 
-  # Only a missing game is recoverable. Let timeouts and server failures propagate.
+  # A timed-out discard can still complete. Callers must refresh state, never replay it.
+  @spec call_with_timeout_result(Game.join_code(), term(), timeout()) :: term()
+  defp call_with_timeout_result(join_code, request, timeout) do
+    call_game(join_code, request, timeout)
+  catch
+    :exit, {:timeout, {GenServer, :call, _}} ->
+      action = if is_tuple(request), do: elem(request, 0), else: request
+      Logger.warning("Game #{join_code} timed out on #{action} after #{timeout}ms")
+      :timeout
+  end
+
   @spec call_game(Game.join_code(), term(), timeout()) :: term()
   defp call_game(join_code, request, timeout) do
     GenServer.call(via(join_code), request, timeout)

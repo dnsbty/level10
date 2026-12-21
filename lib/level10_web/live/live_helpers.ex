@@ -9,6 +9,14 @@ defmodule Level10Web.LiveHelpers do
   alias Level10.Games.Player
   alias Phoenix.LiveView.Socket
 
+  @doc "Returns visitors home if the game server fails to respond."
+  @spec redirect_game_timeout(Socket.t()) :: Socket.t()
+  def redirect_game_timeout(socket) do
+    socket
+    |> put_flash(:error, "The game took too long to respond. Try joining again.")
+    |> redirect(to: "/")
+  end
+
   @doc "Redirects visitors home when their game is no longer available."
   @spec redirect_missing_game(Socket.t()) :: Socket.t()
   def redirect_missing_game(socket) do

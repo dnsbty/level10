@@ -122,6 +122,10 @@ defmodule Level10Web.GameChannel do
       :not_found ->
         {:reply, {:error, :not_found}, socket}
 
+      :timeout ->
+        send(self(), :refresh_after_discard)
+        {:reply, {:error, :timeout}, socket}
+
       nil ->
         {:reply, {:error, :no_card}, socket}
 
@@ -271,6 +275,16 @@ defmodule Level10Web.GameChannel do
     end)
   end
 
+  def handle_info(:refresh_after_discard, socket) do
+    with_game(socket, fn game ->
+      if state = current_state(game, socket.assigns.player_id) do
+        push(socket, "latest_state", state)
+      end
+
+      {:noreply, socket}
+    end)
+  end
+
   def handle_info({:current_turn_drawn?, _}, socket) do
     {:noreply, socket}
   end
@@ -396,7 +410,7 @@ defmodule Level10Web.GameChannel do
         when result: term()
   defp with_game(socket, fun) do
     case Games.get(socket.assigns.join_code) do
-      :not_found -> {:stop, :normal, socket}
+      error when error in [:not_found, :timeout] -> {:stop, :normal, socket}
       %Game{} = game -> fun.(game)
     end
   end
@@ -435,6 +449,7 @@ defmodule Level10Web.GameChannel do
           :ok
           | :already_skipped
           | :not_found
+          | :timeout
           | :choose_skip_target
           | :invalid_stage
           | :not_your_turn

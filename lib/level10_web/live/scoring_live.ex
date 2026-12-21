@@ -46,6 +46,9 @@ defmodule Level10Web.ScoringLive do
 
       {:ok, assign(socket, assigns)}
     else
+      {:error, :timeout} ->
+        {:ok, redirect_game_timeout(socket)}
+
       {:error, :not_found} ->
         {:ok, redirect_missing_game(socket)}
 

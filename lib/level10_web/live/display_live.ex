@@ -76,6 +76,9 @@ defmodule Level10Web.DisplayLive do
   @impl true
   def handle_params(%{"join_code" => join_code}, _url, socket) do
     case Games.get_for_player(join_code) do
+      {:error, :timeout} ->
+        {:noreply, LiveHelpers.redirect_game_timeout(socket)}
+
       {:error, :not_found} ->
         {:noreply, LiveHelpers.redirect_missing_game(socket)}
 
@@ -91,6 +94,7 @@ defmodule Level10Web.DisplayLive do
           {:noreply, Phoenix.LiveView.Socket.t()}
   defp refresh_game(socket, winner) do
     case Games.get_for_player(socket.assigns.game.join_code) do
+      {:error, :timeout} -> {:noreply, LiveHelpers.redirect_game_timeout(socket)}
       {:error, :not_found} -> {:noreply, LiveHelpers.redirect_missing_game(socket)}
       %Game{} = game -> observe_game(socket, game, winner)
     end

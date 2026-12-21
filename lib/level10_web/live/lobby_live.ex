@@ -39,6 +39,9 @@ defmodule Level10Web.LobbyLive do
     Games.subscribe(join_code, player_id)
 
     case Games.get_for_player(join_code) do
+      {:error, :timeout} ->
+        {:noreply, redirect_game_timeout(socket)}
+
       {:error, :not_found} ->
         {:noreply, redirect_missing_game(socket)}
 

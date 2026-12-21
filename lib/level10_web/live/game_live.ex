@@ -71,6 +71,7 @@ defmodule Level10Web.GameLive do
       {:ok, assign(socket, assigns)}
     else
       {:error, :not_found} -> {:ok, redirect_missing_game(socket)}
+      {:error, :timeout} -> {:ok, redirect_game_timeout(socket)}
       %{__struct__: Socket} = socket -> {:ok, socket}
       _ -> {:ok, push_navigate(socket, to: "/")}
     end
@@ -141,6 +142,14 @@ defmodule Level10Web.GameLive do
     else
       :not_found ->
         {:noreply, redirect_missing_game(socket)}
+
+      :timeout ->
+        socket =
+          socket
+          |> put_flash(:error, "The game took too long to respond. Reloading your hand.")
+          |> redirect(to: ~p"/game/#{socket.assigns.join_code}")
+
+        {:noreply, socket}
 
       :choose_skip_target ->
         {:noreply, assign(socket, choose_skip_target: true, overflow_hidden: true)}
@@ -335,6 +344,7 @@ defmodule Level10Web.GameLive do
           :ok
           | {:already_skipped, Player.t()}
           | :not_found
+          | :timeout
           | :choose_skip_target
           | :invalid_stage
           | :not_your_turn
