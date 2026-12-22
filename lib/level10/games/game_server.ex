@@ -3,9 +3,8 @@ defmodule Level10.Games.GameServer do
   This module contains the logic for the servers that store the state of each
   game.
 
-  Each server is initialized with an empty Game struct, and then messages sent
-  to the server will either read from that struct or manipulate it in different
-  ways.
+  A new server either creates a lobby or restores a handed-off game before
+  serving requests. Horde uses the original child spec for both paths.
 
   This module should handle only the most basic logic, while
   `Level10.Games.Game` will contain the logic for manipulating the game state.
@@ -28,6 +27,8 @@ defmodule Level10.Games.GameServer do
 
   @max_active_time 60 * 60 * 24
   @max_players 6
+  @pickup_timeout 3_000
+  @pickup_interval 100
 
   @type init_arg :: {Game.join_code(), Player.t(), Settings.t()} | {:recover, Game.join_code()}
 
@@ -41,8 +42,8 @@ defmodule Level10.Games.GameServer do
     setup(code)
 
     case StateHandoff.pickup(code) do
-      nil -> {:stop, :missing_handoff}
-      game -> {:ok, game}
+      %Game{} = game -> {:ok, game}
+      _ -> {:stop, :missing_handoff}
     end
   end
 
@@ -365,18 +366,34 @@ defmodule Level10.Games.GameServer do
 
   @impl true
   def handle_continue(:load_state, {join_code, player, settings}) do
-    game =
-      case StateHandoff.pickup(join_code) do
-        nil ->
-          Logger.info("Creating new game #{join_code}")
-          Game.new(join_code, player, settings)
+    case StateHandoff.pickup_for_start(join_code) do
+      nil ->
+        Logger.info("Creating new game #{join_code}")
+        {:noreply, Game.new(join_code, player, settings)}
 
-        game ->
-          Logger.info("Creating game from state handoff #{join_code}")
-          game
+      :pending ->
+        # Wait in the game process, never in Horde or the shared handoff server.
+        Logger.info("Waiting for handoff of existing game #{join_code}")
+        await_handoff(join_code, System.monotonic_time(:millisecond) + @pickup_timeout)
+
+      %Game{} = game ->
+        {:noreply, game}
+    end
+  end
+
+  @spec await_handoff(Game.join_code(), integer()) :: {:noreply, Game.t()} | {:stop, :normal, nil}
+  defp await_handoff(code, deadline) do
+    if System.monotonic_time(:millisecond) < deadline do
+      Process.sleep(@pickup_interval)
+
+      case StateHandoff.pickup_for_start(code) do
+        %Game{} = game -> {:noreply, game}
+        _ -> await_handoff(code, deadline)
       end
-
-    {:noreply, game}
+    else
+      Logger.warning("No handoff for existing game #{code}, stopping without creating a lobby")
+      {:stop, :normal, nil}
+    end
   end
 
   # Handle exits whenever a name conflict occurs

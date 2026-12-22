@@ -53,8 +53,14 @@ When an old machine shuts down, Horde restarts its games on the remaining
 nodes. Before a game exits, `Level10.StateHandoff` publishes its state and
 waits up to three seconds for connected peers to confirm receipt. Games
 wait in parallel. If a peer fails to confirm, the game logs a warning and
-shutdown continues. A restarted game without a saved copy starts in a new
-lobby. A sudden crash can still lose games held in memory.
+shutdown continues. A sudden crash can still lose games held in memory.
+
+Horde reuses the original lobby creation arguments on restart. Each receiver
+remembers remote game registrations for one minute after removal and keeps
+a local copy of each incoming snapshot for five seconds. If the shared save
+has already been claimed, a restart can use that local copy. If neither copy
+is available for a known remote game, the game process waits up to three
+seconds for the snapshot and then stops without creating an empty lobby.
 
 If Horde misses a restart, `Level10.HandoffRecovery` checks for snapshots
 saved in the 30 seconds before a node left. After a two-second delay, one

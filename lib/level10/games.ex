@@ -18,6 +18,7 @@ defmodule Level10.Games do
   alias Level10.Games.Player
   alias Level10.Games.Settings
   alias Level10.Presence
+  alias Level10.StateHandoff
   require Logger
 
   @typep game_name :: {:via, module, term}
@@ -863,10 +864,13 @@ defmodule Level10.Games do
   defp do_create_game(player, settings, attempts_remaining) do
     join_code = Game.generate_join_code()
 
-    case start_server(join_code, {join_code, player, settings}) do
-      {:ok, _pid} ->
-        Logger.info(["Created game ", join_code])
-        {:ok, join_code}
+    with false <- StateHandoff.reserved?(join_code),
+         {:ok, _pid} <- start_server(join_code, {join_code, player, settings}) do
+      Logger.info(["Created game ", join_code])
+      {:ok, join_code}
+    else
+      true ->
+        do_create_game(player, settings, attempts_remaining - 1)
 
       {:error, {:already_started, _pid}} ->
         do_create_game(player, settings, attempts_remaining - 1)

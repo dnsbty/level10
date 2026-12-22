@@ -9,10 +9,14 @@ defmodule Level10.StateHandoff do
   require Logger
 
   alias Level10.Games.Game
+  alias Level10.Games.GameRegistry
   alias Level10.StateHandoff.Crdt
 
   @sync_interval 100
   @handoff_timeout 3_000
+
+  @registration_grace 60_000
+  @replica_grace 5_000
 
   @max_active_time 60 * 60
 
@@ -75,8 +79,15 @@ defmodule Level10.StateHandoff do
   @doc """
   Pick up the stored game for the given join code from within the CRDT
   """
+  @spec pickup(Game.join_code()) :: Game.t() | nil
   def pickup(join_code) do
-    GenServer.call(__MODULE__, {:pickup, join_code})
+    GenServer.call(__MODULE__, {:pickup, join_code, :shared_only})
+  end
+
+  @doc "Distinguish a new lobby from an existing game awaiting its state during relocation."
+  @spec pickup_for_start(Game.join_code()) :: Game.t() | nil | :pending
+  def pickup_for_start(join_code) do
+    GenServer.call(__MODULE__, {:pickup, join_code, :relocation})
   end
 
   @doc """
@@ -105,6 +116,20 @@ defmodule Level10.StateHandoff do
     :exit, _ -> 0
   end
 
+  @doc "Keep new games from reusing a code while a previous owner is handing it off."
+  @spec reserved?(Game.join_code()) :: boolean()
+  def reserved?(code), do: GenServer.call(__MODULE__, {:reserved?, code})
+
+  @doc "Keep a brief local copy in case another receiver consumes the replicated save first."
+  @spec remember_replicas([DeltaCrdt.diff()]) :: :ok
+  def remember_replicas(diffs) do
+    for {:add, code, snapshot} <- diffs do
+      send(__MODULE__, {:replica, code, snapshot})
+    end
+
+    :ok
+  end
+
   # Server (Private)
 
   @doc false
@@ -113,6 +138,7 @@ defmodule Level10.StateHandoff do
     {:ok, _} =
       DeltaCrdt.start_link(DeltaCrdt.AWLWWMap,
         name: Crdt,
+        on_diffs: {__MODULE__, :remember_replicas, []},
         sync_interval: @sync_interval,
         max_sync_size: :infinite
       )
@@ -123,7 +149,7 @@ defmodule Level10.StateHandoff do
     # connect to the CRDTs on the other nodes
     update_neighbors()
 
-    {:ok, :running}
+    {:ok, %{terminating: false, remote: %{}, replicas: %{}}}
   end
 
   @doc false
@@ -150,14 +176,25 @@ defmodule Level10.StateHandoff do
     {:reply, :ok, state}
   end
 
-  def handle_call({:pickup, join_code}, _from, state) do
+  def handle_call({:reserved?, code}, _from, state) do
+    reserved =
+      Map.has_key?(state.remote, code) or Map.has_key?(state.replicas, code) or
+        DeltaCrdt.get(Crdt, code) != nil
+
+    {:reply, reserved, state}
+  end
+
+  def handle_call({:pickup, join_code, mode}, _from, state) do
     game = DeltaCrdt.get(Crdt, join_code)
 
     cond do
+      is_nil(game) and mode == :relocation and Map.has_key?(state.remote, join_code) ->
+        {:reply, local_replica(state.replicas, join_code), state}
+
       is_nil(game) ->
         {:reply, nil, state}
 
-      state == :terminating ->
+      state.terminating ->
         Logger.info("[StateHandoff] Temporarily picked up game #{join_code}")
         event = [:level10, :state_handoff, :temporary_pickup]
         :telemetry.execute(event, %{}, %{join_code: join_code})
@@ -184,11 +221,11 @@ defmodule Level10.StateHandoff do
       DeltaCrdt.delete(Crdt, key)
     end
 
-    {:noreply, state}
+    {:noreply, %{state | replicas: %{}}}
   end
 
-  def handle_cast(:prepare_for_shutdown, _state) do
-    {:noreply, :terminating}
+  def handle_cast(:prepare_for_shutdown, state) do
+    {:noreply, %{state | terminating: true}}
   end
 
   def handle_cast(:reap, state) do
@@ -203,6 +240,44 @@ defmodule Level10.StateHandoff do
     {:noreply, state}
   end
 
+  @doc false
+  def handle_info({:replica, code, {_, at} = snapshot}, state) do
+    Process.send_after(self(), {:expire, code, at}, @replica_grace)
+    {:noreply, put_in(state.replicas[code], snapshot)}
+  end
+
+  def handle_info({:expire, code, at}, state) do
+    case state.replicas[code] do
+      {_, ^at} -> {:noreply, %{state | replicas: Map.delete(state.replicas, code)}}
+      _ -> {:noreply, state}
+    end
+  end
+
+  # Horde reuses the original creation arguments during relocation. Remember
+  # remote games even after their old registration disappears so a restart
+  # cannot mistake a late snapshot for a request to create a lobby.
+  def handle_info({:register, GameRegistry, code, pid, _}, state) when node(pid) != node() do
+    {:noreply, put_in(state.remote[code], pid)}
+  end
+
+  def handle_info({:register, GameRegistry, _, _, _}, state), do: {:noreply, state}
+
+  def handle_info({:unregister, GameRegistry, code, pid}, state) do
+    if state.remote[code] == pid do
+      Process.send_after(self(), {:forget, code, pid}, @registration_grace)
+    end
+
+    {:noreply, state}
+  end
+
+  def handle_info({:forget, code, pid}, state) do
+    if state.remote[code] == pid do
+      {:noreply, %{state | remote: Map.delete(state.remote, code)}}
+    else
+      {:noreply, state}
+    end
+  end
+
   # Handle the message received when a new node joins the cluster
   def handle_info({:nodeup, _node, _node_type}, state) do
     update_neighbors()
@@ -213,6 +288,18 @@ defmodule Level10.StateHandoff do
   def handle_info({:nodedown, _node, _node_type}, state) do
     update_neighbors()
     {:noreply, state}
+  end
+
+  @spec local_replica(map(), Game.join_code()) :: Game.t() | :pending
+  defp local_replica(replicas, code) do
+    case replicas[code] do
+      nil ->
+        :pending
+
+      {game, _} ->
+        Logger.info("Restoring game #{code} from the local handoff replica")
+        game
+    end
   end
 
   @spec update_neighbors :: :ok

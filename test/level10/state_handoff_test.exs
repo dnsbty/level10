@@ -61,6 +61,33 @@ defmodule Level10.StateHandoffTest do
     assert health_status(target) == 200
   end
 
+  test "a restart waits for a late snapshot instead of returning a new lobby" do
+    {target, spec, game} = prepare_restart()
+    {:ok, pid} = :peer.call(target, Supervisor, :start_child, [Level10.Supervisor, spec])
+    assert :timeout = :peer.call(target, Games, :get, [game.join_code, 100])
+
+    deliver_snapshot(target, game)
+    assert :peer.call(target, GenServer, :call, [pid, :get]) == game
+  end
+
+  test "a restart can still use a replica after another node removes the shared save" do
+    {target, spec, game} = prepare_restart()
+    deliver_snapshot(target, game)
+    :peer.call(target, DeltaCrdt, :delete, [StateHandoff.Crdt, game.join_code])
+    assert :peer.call(target, StateHandoff, :size, []) == 0
+
+    {:ok, pid} = :peer.call(target, Supervisor, :start_child, [Level10.Supervisor, spec])
+    assert :peer.call(target, GenServer, :call, [pid, :get]) == game
+  end
+
+  test "a restart with no snapshot stops without publishing a fresh lobby" do
+    {target, spec, game} = prepare_restart()
+    {:ok, pid} = :peer.call(target, Supervisor, :start_child, [Level10.Supervisor, spec])
+    wait_until(fn -> not :peer.call(target, Process, :alive?, [pid]) end)
+    assert :peer.call(target, Games, :get, [game.join_code]) == :not_found
+    assert :peer.call(target, StateHandoff, :size, []) == 0
+  end
+
   test "survivors recover a missed restart without replacing a live game" do
     cookie = :crypto.strong_rand_bytes(16) |> Base.encode16() |> String.to_charlist()
     {source, old} = start_node(cookie)
@@ -188,6 +215,45 @@ defmodule Level10.StateHandoffTest do
 
       assert :peer.call(peer, Horde.Registry, :lookup, [GameRegistry, code]) == [{pid, nil}]
     end
+  end
+
+  @spec prepare_restart() :: {pid(), Supervisor.child_spec(), Level10.Games.Game.t()}
+  defp prepare_restart do
+    cookie = :crypto.strong_rand_bytes(16) |> Base.encode16() |> String.to_charlist()
+    {source, old} = start_node(cookie)
+    {target, _} = start_node(cookie)
+    player = %Player{id: "a", name: "Alice"}
+    settings = Settings.default()
+    {:ok, code} = :peer.call(source, Games, :create_game, [player, settings])
+    :ok = :peer.call(source, Games, :join_game, [code, %Player{id: "b", name: "Bob"}])
+    :ok = :peer.call(source, Games, :start_game, [code])
+    game = :peer.call(source, Games, :get, [code])
+    assert :peer.call(target, Node, :connect, [old])
+    wait_until(fn -> :peer.call(target, Games, :get, [code]) == game end)
+
+    # Deliver the restart before the save, using the same child spec as the source.
+    :ok = :peer.call(source, Games, :delete_game, [code])
+    wait_until(fn -> :peer.call(target, Horde.Registry, :count, [GameRegistry]) == 0 end)
+    name = {:via, Horde.Registry, {GameRegistry, code}}
+
+    spec = %{
+      id: code,
+      start: {GameServer, :start_link, [{code, player, settings}, [name: name]]},
+      restart: :temporary
+    }
+
+    {target, spec, game}
+  end
+
+  @spec deliver_snapshot(pid(), Level10.Games.Game.t()) :: :ok
+  defp deliver_snapshot(peer, game) do
+    :peer.call(peer, DeltaCrdt, :put, [
+      StateHandoff.Crdt,
+      game.join_code,
+      {game, NaiveDateTime.utc_now()}
+    ])
+
+    :ok
   end
 
   @spec health_status(pid()) :: integer()
