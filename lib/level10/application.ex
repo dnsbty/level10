@@ -13,6 +13,7 @@ defmodule Level10.Application do
       {Horde.DynamicSupervisor,
        [
          name: Level10.Games.GameSupervisor,
+         distribution_strategy: Level10.GameDistribution,
          shutdown: 5000,
          strategy: :one_for_one,
          members: :auto

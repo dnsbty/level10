@@ -11,19 +11,19 @@ defmodule Level10.HandoffPeers do
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
-  @doc "Tell connected peers that this node is about to hand off its own games."
+  @doc "Mark this node as retiring locally and on connected peers."
   @spec announce_shutdown() :: :ok
   def announce_shutdown do
-    GenServer.abcast(Node.list(), __MODULE__, {:retiring, node()})
+    GenServer.abcast(__MODULE__, {:retiring, node()})
     :ok
   end
 
-  @doc "Only skip confirmation for a peer that explicitly announced shutdown."
+  @doc "Check for an explicit shutdown notice before placement or handoff confirmation."
   @spec retiring?(node()) :: boolean()
   def retiring?(peer) do
     :ets.member(__MODULE__, peer)
   rescue
-    # A tracker restart should never prevent confirmation.
+    # Fall back to normal placement and confirmation during a tracker restart.
     ArgumentError -> false
   end
 

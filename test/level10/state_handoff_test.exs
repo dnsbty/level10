@@ -62,6 +62,55 @@ defmodule Level10.StateHandoffTest do
     assert health_status(target) == 200
   end
 
+  test "a game moves directly to the survivor when another machine is retiring" do
+    cookie = :crypto.strong_rand_bytes(16) |> Base.encode16() |> String.to_charlist()
+    {source, old} = start_node(cookie)
+    {retiring, leaving} = start_node(cookie)
+    {target, survivor} = start_node(cookie)
+
+    # Choose a game that unmodified Horde would send to the second outgoing node.
+    spec = spec_for_node(leaving, survivor)
+    code = spec.id
+    {:ok, _} = :peer.call(source, Horde.DynamicSupervisor, :start_child, [GameSupervisor, spec])
+    :ok = :peer.call(source, Games, :join_game, [code, %Player{id: "b", name: "Bob"}])
+    game = :peer.call(source, Games, :get, [code])
+
+    for remote <- [leaving, survivor], do: assert(:peer.call(source, Node, :connect, [remote]))
+    expected = Enum.map([old, leaving, survivor], &Atom.to_string/1)
+    wait_until(fn -> :peer.call(target, ClusterReadiness, :joined?, [expected]) end)
+
+    # Stagger the notices, leaving Horde running on the second outgoing
+    # machine so it would still be eligible without the placement filter.
+    :ok = :peer.call(source, :init, :stop, [])
+    wait_until(fn -> :peer.call(target, HandoffPeers, :retiring?, [old]) end)
+    :ok = :peer.call(retiring, StateHandoff, :prepare_for_shutdown, [])
+    wait_until(fn -> :peer.call(target, HandoffPeers, :retiring?, [leaving]) end)
+    assert [{pid, _}] = :peer.call(target, Horde.Registry, :lookup, [GameRegistry, code])
+    assert node(pid) == old
+
+    wait_until(fn -> :peer.call(target, Node, :list, []) == [leaving] end)
+
+    wait_until(fn ->
+      case :peer.call(target, Horde.Registry, :lookup, [GameRegistry, code]) do
+        [{pid, _}] -> node(pid) == survivor
+        [] -> false
+      end
+    end)
+
+    assert :peer.call(target, Games, :get, [code]) == game
+    assert :peer.call(target, StateHandoff, :size, []) == 0
+  end
+
+  test "game creation returns an error when the only machine is retiring" do
+    cookie = :crypto.strong_rand_bytes(16) |> Base.encode16() |> String.to_charlist()
+    {peer, local} = start_node(cookie)
+    :ok = :peer.call(peer, StateHandoff, :prepare_for_shutdown, [])
+    wait_until(fn -> :peer.call(peer, HandoffPeers, :retiring?, [local]) end)
+    player = %Player{id: "a", name: "Alice"}
+    assert :error = :peer.call(peer, Games, :create_game, [player, Settings.default()])
+    assert :peer.call(peer, Horde.Registry, :count, [GameRegistry]) == 0
+  end
+
   test "handoff skips a retiring peer but waits for the surviving replica" do
     cookie = :crypto.strong_rand_bytes(16) |> Base.encode16() |> String.to_charlist()
     {source, old} = start_node(cookie)
@@ -241,6 +290,29 @@ defmodule Level10.StateHandoffTest do
 
       assert :peer.call(peer, Horde.Registry, :lookup, [GameRegistry, code]) == [{pid, nil}]
     end
+  end
+
+  @spec spec_for_node(node(), node()) :: Supervisor.child_spec()
+  defp spec_for_node(leaving, survivor) do
+    members =
+      for peer <- [leaving, survivor],
+          do: %Horde.DynamicSupervisor.Member{name: {GameSupervisor, peer}, status: :alive}
+
+    player = %Player{id: "a", name: "Alice"}
+
+    Enum.find_value(1000..9999, fn number ->
+      code = Integer.to_string(number)
+      name = {:via, Horde.Registry, {GameRegistry, code}}
+
+      spec = %{
+        id: code,
+        start: {GameServer, :start_link, [{code, player, Settings.default()}, [name: name]]},
+        restart: :temporary
+      }
+
+      {:ok, %{name: {_, chosen}}} = Horde.UniformDistribution.choose_node(spec, members)
+      if chosen == leaving, do: spec
+    end)
   end
 
   @spec prepare_restart() :: {pid(), Supervisor.child_spec(), Level10.Games.Game.t()}

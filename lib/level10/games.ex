@@ -874,6 +874,12 @@ defmodule Level10.Games do
 
       {:error, {:already_started, _pid}} ->
         do_create_game(player, settings, attempts_remaining - 1)
+
+      {:error, :no_alive_nodes} ->
+        :error
+
+      {:error, {:shutting_down, _}} ->
+        :error
     end
   end
 
