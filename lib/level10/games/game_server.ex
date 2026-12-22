@@ -66,12 +66,12 @@ defmodule Level10.Games.GameServer do
       NaiveDateTime.utc_now() |> NaiveDateTime.add(@max_active_time * -1, :second)
 
     case NaiveDateTime.compare(game.updated_at, oldest_active_time) do
-      :lt -> {:reply, false, game}
+      :lt -> inactive(game)
       _ -> {:reply, true, game}
     end
   end
 
-  def handle_call(:active?, _from, game), do: {:reply, false, game}
+  def handle_call(:active?, _from, game), do: inactive(game)
 
   def handle_call({:add_to_table, {player_id, table_id, position, cards_to_add}}, _from, game) do
     case Game.add_to_table(game, player_id, table_id, position, cards_to_add) do
@@ -107,6 +107,10 @@ defmodule Level10.Games.GameServer do
       {:ok, game} ->
         broadcast(game.join_code, :players_updated, game.players)
         {:reply, :ok, game}
+
+      :empty_game ->
+        Logger.info("Last player left game #{game.join_code}, requesting lobby deletion")
+        {:reply, :empty_game, game}
 
       error ->
         {:reply, error, game}
@@ -307,7 +311,7 @@ defmodule Level10.Games.GameServer do
     else
       :game_over ->
         broadcast(game.join_code, :players_ready, game.players_ready)
-        {:stop, :normal, game}
+        {:stop, :normal, {:game_over, game}}
 
       :ok ->
         broadcast(game.join_code, :players_ready, game.players_ready)
@@ -391,7 +395,10 @@ defmodule Level10.Games.GameServer do
         _ -> await_handoff(code, deadline)
       end
     else
-      Logger.warning("No handoff for existing game #{code}, stopping without creating a lobby")
+      Logger.warning(
+        "No handoff for existing game #{code}, stopping without creating a lobby (stage=unknown reason=handoff_timeout)"
+      )
+
       {:stop, :normal, nil}
     end
   end
@@ -401,19 +408,42 @@ defmodule Level10.Games.GameServer do
   def handle_info({:EXIT, _pid, {:name_conflict, _, _, _}}, game), do: {:stop, :shutdown, game}
   def handle_info({:EXIT, _pid, :shutdown}, game), do: {:noreply, game}
 
-  # Matches whenever we manually stop a server since we don't need to move that
-  # state to a new node
+  # Only the final ready action signals game over. A finished game can also
+  # be stopped externally, for example by the inactivity reaper.
   @impl true
-  def terminate(:normal, _game), do: :ok
+  def terminate(:normal, {:game_over, game}), do: log_normal_stop(game, :game_over)
+  def terminate(:normal, %Game{} = game), do: log_normal_stop(game, :normal)
+  def terminate(:normal, _unloaded), do: :ok
 
   # Called when a SIGTERM is received to begin the handoff process for moving
   # game state to other nodes
   def terminate(reason, %{join_code: join_code} = game) do
-    Logger.info("Terminating game #{join_code} with reason #{inspect(reason)}")
+    Logger.info(
+      "Terminating game #{join_code} for handoff stage=#{game.current_stage} reason=#{inspect(reason)}"
+    )
+
     StateHandoff.handoff(join_code, game)
   end
 
   # Private Functions
+
+  @spec log_normal_stop(Game.t(), atom()) :: :ok
+  defp log_normal_stop(game, reason) do
+    Logger.info(
+      "Stopped game #{game.join_code} without handoff stage=#{game.current_stage} reason=#{reason}"
+    )
+  end
+
+  # The reaper stops the process separately, so record the check as a decision,
+  # not proof that the process was deleted.
+  @spec inactive(Game.t()) :: {:reply, false, Game.t()}
+  defp inactive(game) do
+    Logger.info(
+      "Game #{game.join_code} eligible for inactive cleanup stage=#{game.current_stage}"
+    )
+
+    {:reply, false, game}
+  end
 
   @spec broadcast(Game.join_code(), event_type(), term()) :: :ok | {:error, term()}
   defp broadcast(join_code, event_type, event) do
