@@ -3,7 +3,7 @@ defmodule Level10.StateHandoffTest do
 
   alias Level10.ClusterReadiness
   alias Level10.Games
-  alias Level10.Games.{GameRegistry, GameServer, Player, Settings}
+  alias Level10.Games.{GameRegistry, GameServer, GameSupervisor, Player, Settings}
   alias Level10.StateHandoff
 
   @game_count 600
@@ -59,6 +59,64 @@ defmodule Level10.StateHandoffTest do
 
     assert :peer.call(target, StateHandoff, :size, []) == 0
     assert health_status(target) == 200
+  end
+
+  test "survivors recover a missed restart without replacing a live game" do
+    cookie = :crypto.strong_rand_bytes(16) |> Base.encode16() |> String.to_charlist()
+    {source, old} = start_node(cookie)
+    {first, a} = start_node(cookie)
+    {second, b} = start_node(cookie)
+    survivors = [first, second]
+
+    player = %Player{id: "a", name: "Alice"}
+    code = "SAVE"
+    arg = {code, player, Settings.default()}
+
+    spec = %{
+      id: code,
+      start: {Level10.FailedHandoff, :start_link, [old, arg]},
+      restart: :temporary
+    }
+
+    {:ok, _} = :peer.call(source, Horde.DynamicSupervisor, :start_child, [GameSupervisor, spec])
+    :ok = :peer.call(source, Games, :join_game, [code, %Player{id: "b", name: "Bob"}])
+    :ok = :peer.call(source, Games, :start_game, [code])
+    game = :peer.call(source, Games, :get, [code])
+
+    {:ok, live} = :peer.call(first, Games, :create_game, [player, Settings.default()])
+    [{pid, _}] = :peer.call(first, Horde.Registry, :lookup, [GameRegistry, live])
+    for remote <- [a, b], do: assert(:peer.call(source, Node, :connect, [remote]))
+    expected = Enum.map([old, a, b], &Atom.to_string/1)
+    wait_until(fn -> :peer.call(first, ClusterReadiness, :joined?, [expected]) end)
+
+    # A snapshot alone must not cause a duplicate start.
+    current = :peer.call(first, Games, :get, [live])
+    :ok = :peer.call(first, StateHandoff, :handoff, [live, current])
+    :ok = :peer.call(source, :init, :stop, [])
+    wait_until(fn -> :peer.call(first, Node, :list, []) == [b] end)
+
+    for peer <- survivors do
+      assert :peer.call(peer, StateHandoff, :size, []) == 2
+
+      :ok =
+        :peer.call(peer, Application, :put_env, [
+          :level10,
+          :cluster_discovery,
+          {Enum, :to_list, [Enum.map([a, b], &Atom.to_string/1)]}
+        ])
+    end
+
+    for peer <- survivors do
+      wait_until(fn -> :peer.call(peer, StateHandoff, :size, []) == 1 end)
+      wait_until(fn -> :peer.call(peer, Games, :get, [code]) == game end)
+      assert [{^pid, _}] = :peer.call(peer, Horde.Registry, :lookup, [GameRegistry, live])
+
+      assert :peer.call(peer, Horde.DynamicSupervisor, :count_children, [GameSupervisor]).active ==
+               2
+    end
+
+    assert {:error, _} = :peer.call(first, Games, :recover_game, ["NONE"])
+    assert :peer.call(first, Games, :get, ["NONE"]) == :not_found
   end
 
   test "joining through a peer keeps registrations learned before a direct connection" do

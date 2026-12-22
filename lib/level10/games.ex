@@ -844,6 +844,12 @@ defmodule Level10.Games do
     GenServer.cast(via(join_code), {:update, fun})
   end
 
+  @doc """
+  Retry a missed handoff. The new process must pick up saved state to start.
+  """
+  @spec recover_game(Game.join_code()) :: {:ok, pid()} | {:error, term()}
+  def recover_game(code), do: start_server(code, {:recover, code})
+
   # Private
 
   @spec do_create_game(Player.t(), Settings.t(), non_neg_integer()) ::
@@ -857,14 +863,7 @@ defmodule Level10.Games do
   defp do_create_game(player, settings, attempts_remaining) do
     join_code = Game.generate_join_code()
 
-    game = %{
-      id: join_code,
-      start: {GameServer, :start_link, [{join_code, player, settings}, [name: via(join_code)]]},
-      shutdown: 5_000,
-      restart: :temporary
-    }
-
-    case Horde.DynamicSupervisor.start_child(GameSupervisor, game) do
+    case start_server(join_code, {join_code, player, settings}) do
       {:ok, _pid} ->
         Logger.info(["Created game ", join_code])
         {:ok, join_code}
@@ -872,6 +871,16 @@ defmodule Level10.Games do
       {:error, {:already_started, _pid}} ->
         do_create_game(player, settings, attempts_remaining - 1)
     end
+  end
+
+  @spec start_server(Game.join_code(), GameServer.init_arg()) :: {:ok, pid()} | {:error, term()}
+  defp start_server(code, arg) do
+    Horde.DynamicSupervisor.start_child(GameSupervisor, %{
+      id: code,
+      start: {GameServer, :start_link, [arg, [name: via(code)]]},
+      shutdown: 5_000,
+      restart: :temporary
+    })
   end
 
   # A timed-out discard can still complete. Callers must refresh state, never replay it.

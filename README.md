@@ -56,6 +56,13 @@ wait in parallel. If a peer fails to confirm, the game logs a warning and
 shutdown continues. A restarted game without a saved copy starts in a new
 lobby. A sudden crash can still lose games held in memory.
 
+If Horde misses a restart, `Level10.HandoffRecovery` checks for snapshots
+saved in the 30 seconds before a node left. After a two-second delay, one
+surviving node retries up to 30 times at two-second intervals. Recovery waits
+for cluster membership and registrations to agree. It skips games that are
+already running and requires the same snapshot on every survivor. If the
+snapshot has disappeared, recovery stops without creating a fresh lobby.
+
 Run `mix test test/level10/state_handoff_test.exs` to exercise a shutdown with
 600 games and a delayed receiver. The test compares each game's complete state
 before and after the transfer. To stop a node manually in a local cluster,

@@ -29,18 +29,33 @@ defmodule Level10.Games.GameServer do
   @max_active_time 60 * 60 * 24
   @max_players 6
 
-  @spec start_link({Game.join_code(), Player.t(), Settings.t()}, GenServer.options()) :: on_start
-  def start_link({join_code, player, settings}, options \\ []) do
-    GenServer.start_link(__MODULE__, {join_code, player, settings}, options)
+  @type init_arg :: {Game.join_code(), Player.t(), Settings.t()} | {:recover, Game.join_code()}
+
+  @spec start_link(init_arg(), GenServer.options()) :: on_start
+  def start_link(arg, options \\ []) do
+    GenServer.start_link(__MODULE__, arg, options)
   end
 
   @impl true
+  def init({:recover, code}) do
+    setup(code)
+
+    case StateHandoff.pickup(code) do
+      nil -> {:stop, :missing_handoff}
+      game -> {:ok, game}
+    end
+  end
+
   def init({join_code, player, settings}) do
+    setup(join_code)
+    {:ok, {join_code, player, settings}, {:continue, :load_state}}
+  end
+
+  @spec setup(Game.join_code()) :: :ok
+  defp setup(join_code) do
     Process.flag(:trap_exit, true)
     Process.put(:"$initial_call", {Game, :new, 2})
     Logger.metadata(game_id: join_code)
-
-    {:ok, {join_code, player, settings}, {:continue, :load_state}}
   end
 
   @impl true
