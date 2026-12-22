@@ -8,6 +8,7 @@ defmodule Level10.Application do
 
     children = [
       Level10.PromEx,
+      Level10.HandoffPeers,
       Level10.StateHandoff,
       {Horde.DynamicSupervisor,
        [

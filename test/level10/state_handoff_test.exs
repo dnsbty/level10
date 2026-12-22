@@ -4,6 +4,7 @@ defmodule Level10.StateHandoffTest do
   alias Level10.ClusterReadiness
   alias Level10.Games
   alias Level10.Games.{GameRegistry, GameServer, GameSupervisor, Player, Settings}
+  alias Level10.HandoffPeers
   alias Level10.StateHandoff
 
   @game_count 600
@@ -59,6 +60,31 @@ defmodule Level10.StateHandoffTest do
 
     assert :peer.call(target, StateHandoff, :size, []) == 0
     assert health_status(target) == 200
+  end
+
+  test "handoff skips a retiring peer but waits for the surviving replica" do
+    cookie = :crypto.strong_rand_bytes(16) |> Base.encode16() |> String.to_charlist()
+    {source, old} = start_node(cookie)
+    {retiring, leaving} = start_node(cookie)
+    {target, survivor} = start_node(cookie)
+    for remote <- [leaving, survivor], do: assert(:peer.call(source, Node, :connect, [remote]))
+    expected = Enum.map([old, leaving, survivor], &Atom.to_string/1)
+    wait_until(fn -> :peer.call(source, ClusterReadiness, :joined?, [expected]) end)
+
+    :ok = :peer.call(retiring, StateHandoff, :prepare_for_shutdown, [])
+    wait_until(fn -> :peer.call(source, HandoffPeers, :retiring?, [leaving]) end)
+    refute :peer.call(source, HandoffPeers, :retiring?, [survivor])
+
+    for peer <- [retiring, target], do: :peer.call(peer, :sys, :suspend, [StateHandoff.Crdt])
+    game = %Level10.Games.Game{join_code: "MOVE"}
+    task = Task.async(fn -> :peer.call(source, StateHandoff, :handoff, ["MOVE", game]) end)
+    wait_until(fn -> :peer.call(source, StateHandoff, :size, []) == 1 end)
+    refute Task.yield(task, 200)
+    :ok = :peer.call(target, :sys, :resume, [StateHandoff.Crdt])
+    assert :ok = Task.await(task, 1_500)
+    assert %{"MOVE" => {^game, _}} = :peer.call(target, StateHandoff, :get, [])
+    :ok = :peer.call(retiring, :sys, :resume, [StateHandoff.Crdt])
+    wait_until(fn -> :peer.call(retiring, StateHandoff, :size, []) == 1 end)
   end
 
   test "a restart waits for a late snapshot instead of returning a new lobby" do

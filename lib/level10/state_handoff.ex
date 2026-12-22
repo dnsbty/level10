@@ -10,6 +10,7 @@ defmodule Level10.StateHandoff do
 
   alias Level10.Games.Game
   alias Level10.Games.GameRegistry
+  alias Level10.HandoffPeers
   alias Level10.StateHandoff.Crdt
 
   @sync_interval 100
@@ -41,7 +42,7 @@ defmodule Level10.StateHandoff do
   end
 
   @doc """
-  Store a game and wait for each peer to receive it before Horde restarts it.
+  Store a game and wait for each non-retiring peer to receive it before Horde restarts it.
   Wait in the game process so other games can publish their state concurrently.
   """
   @spec handoff(Game.join_code(), Game.t()) :: :ok
@@ -60,20 +61,37 @@ defmodule Level10.StateHandoff do
   defp await_replica(peer, join_code, game, deadline) do
     remaining = deadline - System.monotonic_time(:millisecond)
 
-    if remaining > 0 do
-      case DeltaCrdt.get({Crdt, peer}, join_code, remaining) do
-        {^game, _} ->
-          :ok
+    cond do
+      HandoffPeers.retiring?(peer) ->
+        :ok
 
-        _ ->
-          Process.sleep(@sync_interval)
-          await_replica(peer, join_code, game, deadline)
-      end
-    else
-      Logger.warning("Handoff of game #{join_code} to #{peer} was not confirmed")
+      remaining <= 0 ->
+        Logger.warning("Handoff of game #{join_code} to #{peer} exceeded #{@handoff_timeout} ms")
+
+      true ->
+        check_replica(peer, join_code, game, deadline, remaining)
+    end
+  end
+
+  @spec check_replica(node(), Game.join_code(), Game.t(), integer(), pos_integer()) :: :ok
+  defp check_replica(peer, join_code, game, deadline, remaining) do
+    case DeltaCrdt.get({Crdt, peer}, join_code, remaining) do
+      {^game, _} ->
+        :ok
+
+      _ ->
+        Process.sleep(@sync_interval)
+        await_replica(peer, join_code, game, deadline)
     end
   catch
-    :exit, _ -> Logger.warning("Could not confirm handoff of game #{join_code} to #{peer}")
+    :exit, reason ->
+      unless HandoffPeers.retiring?(peer) do
+        Logger.warning(
+          "Could not confirm handoff of game #{join_code} to #{peer}: #{Exception.format_exit(reason)}"
+        )
+      end
+
+      :ok
   end
 
   @doc """
@@ -94,7 +112,9 @@ defmodule Level10.StateHandoff do
   Notify the CRDT that shutdown is imminent, and that new processes should no
   longer be picked up.
   """
+  @spec prepare_for_shutdown() :: :ok
   def prepare_for_shutdown do
+    HandoffPeers.announce_shutdown()
     GenServer.cast(__MODULE__, :prepare_for_shutdown)
   end
 
