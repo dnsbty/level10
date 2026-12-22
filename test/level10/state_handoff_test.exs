@@ -3,7 +3,7 @@ defmodule Level10.StateHandoffTest do
 
   alias Level10.ClusterReadiness
   alias Level10.Games
-  alias Level10.Games.{GameRegistry, Player, Settings}
+  alias Level10.Games.{GameRegistry, GameServer, Player, Settings}
   alias Level10.StateHandoff
 
   @game_count 600
@@ -61,14 +61,85 @@ defmodule Level10.StateHandoffTest do
     assert health_status(target) == 200
   end
 
+  test "joining through a peer keeps registrations learned before a direct connection" do
+    cookie = :crypto.strong_rand_bytes(16) |> Base.encode16() |> String.to_charlist()
+    # Control the order of connections instead of allowing Erlang to fill in the mesh.
+    flags =
+      ~w(-connect_all false -kernel dist_auto_connect never prevent_overlapping_partitions false)c
+
+    {owner, owner_node} = start_node(cookie, [], flags)
+    {bridge, bridge_node} = start_node(cookie, [], flags)
+    {replacement, replacement_node} = start_node(cookie, [], flags)
+    {other, other_node} = start_node(cookie, [], flags)
+
+    # Keep the game on its original node while we deliberately block direct
+    # connections. Horde's supervisor would treat an unreachable owner as dead.
+    code = "JOIN"
+    player = %Player{id: "a", name: "Alice"}
+    name = {:via, Horde.Registry, {GameRegistry, code}}
+
+    spec = %{
+      id: code,
+      start: {GameServer, :start_link, [{code, player, Settings.default()}, [name: name]]},
+      restart: :temporary
+    }
+
+    {:ok, pid} = :peer.call(owner, Supervisor, :start_child, [Level10.Supervisor, spec])
+    assert :peer.call(bridge, Node, :connect, [owner_node])
+
+    wait_until(fn ->
+      :peer.call(bridge, Horde.Registry, :lookup, [GameRegistry, code]) == [{pid, nil}]
+    end)
+
+    # Delay the direct connection while the bridge shares the owner's registrations.
+    assert :peer.call(replacement, Node, :connect, [bridge_node])
+
+    wait_until(fn ->
+      :peer.call(replacement, Horde.Registry, :count, [GameRegistry]) == 1
+    end)
+
+    refute owner_node in :peer.call(replacement, Node, :list, [])
+    assert :peer.call(other, Node, :connect, [replacement_node])
+
+    wait_until(fn ->
+      {GameRegistry, other_node} in :peer.call(replacement, Horde.Cluster, :members, [
+        GameRegistry
+      ])
+    end)
+
+    wait_until(fn -> :peer.call(other, Horde.Registry, :count, [GameRegistry]) == 1 end)
+    assert :peer.call(owner, Process, :alive?, [pid])
+
+    # Finish the mesh and confirm each peer resolves the original process.
+    for {peer, remote} <- [{replacement, owner_node}, {other, owner_node}, {other, bridge_node}] do
+      assert :peer.call(peer, Node, :connect, [remote])
+    end
+
+    for peer <- [replacement, bridge, owner, other] do
+      wait_until(fn ->
+        :peer.call(peer, Horde.Registry, :lookup, [GameRegistry, code]) == [{pid, nil}]
+      end)
+    end
+
+    :ok = :peer.stop(other)
+
+    for peer <- [replacement, bridge, owner] do
+      wait_until(fn ->
+        {GameRegistry, other_node} not in :peer.call(peer, Horde.Cluster, :members, [GameRegistry])
+      end)
+
+      assert :peer.call(peer, Horde.Registry, :lookup, [GameRegistry, code]) == [{pid, nil}]
+    end
+  end
+
   @spec health_status(pid()) :: integer()
   defp health_status(peer) do
     conn = :peer.call(peer, Plug.Test, :conn, [:get, "/health"])
     :peer.call(peer, Level10Web.Endpoint, :call, [conn, []]).status
   end
 
-  @spec start_node(charlist(), [node()]) :: {pid(), node()}
-  defp start_node(cookie, peers \\ []) do
+  @spec start_node(charlist(), [node()], [charlist()]) :: {pid(), node()}
+  defp start_node(cookie, peers \\ [], flags \\ []) do
     paths =
       for path <- :code.get_path(),
           File.dir?(path),
@@ -79,7 +150,15 @@ defmodule Level10.StateHandoffTest do
       host: ~c"127.0.0.1",
       longnames: true,
       connection: :standard_io,
-      args: [~c"-setcookie", cookie, ~c"+S", ~c"2", ~c"-pa" | paths]
+      args:
+        flags ++
+          [
+            ~c"-setcookie",
+            cookie,
+            ~c"+S",
+            ~c"2",
+            ~c"-pa" | paths
+          ]
     }
 
     {:ok, peer, name} =

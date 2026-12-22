@@ -16,7 +16,8 @@ defmodule Level10.Application do
          strategy: :one_for_one,
          members: :auto
        ]},
-      {Horde.Registry, name: Level10.Games.GameRegistry, keys: :unique, members: :auto},
+      {Horde.Registry, name: Level10.Games.GameRegistry, keys: :unique},
+      Level10.RegistryMembership,
       {Cluster.Supervisor, [topologies, [name: Level10.ClusterSupervisor]]},
       {Phoenix.PubSub, name: Level10.PubSub},
       Level10.Presence,
