@@ -44,10 +44,19 @@ defmodule Level10.HandoffPeers do
   end
 
   @impl true
-  def handle_info({:nodedown, _, _}, state), do: {:noreply, state}
+  def handle_info({:nodedown, peer, _}, state) do
+    # Discovery may already be stopped. Reconnect once per lost connection,
+    # independently of how many games are waiting for a replica.
+    if retiring?(node()) and not retiring?(peer) do
+      Task.start(fn -> Node.connect(peer) end)
+    end
+
+    {:noreply, state}
+  end
 
   def handle_info({:nodeup, peer, _}, state) do
     :ets.delete(__MODULE__, peer)
+    if retiring?(node()), do: GenServer.cast({__MODULE__, peer}, {:retiring, node()})
     {:noreply, state}
   end
 

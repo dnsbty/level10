@@ -68,16 +68,55 @@ defmodule Level10.StateHandoffTest do
 
     log =
       ExUnit.CaptureLog.capture_log(fn ->
-        for code <- ~w(ONE1 TWO2) do
-          :ok = StateHandoff.handoff(code, %Games.Game{join_code: code})
-        end
+        tasks =
+          for code <- ~w(ONE1 TWO2) do
+            Task.async(fn -> StateHandoff.handoff(code, %Games.Game{join_code: code}) end)
+          end
+
+        assert [{:error, :unconfirmed}, {:error, :unconfirmed}] = Task.await_many(tasks)
       end)
 
     assert length(Regex.scan(~r/no non-retiring peers connected/, log)) == 1
+    assert length(Regex.scan(~r/Shutdown handoff failed/, log)) == 1
     assert %{"ONE1" => _, "TWO2" => _} = StateHandoff.get()
   after
-    :sys.replace_state(StateHandoff, &%{&1 | terminating: false, warned_no_peers: false})
+    :sys.replace_state(
+      StateHandoff,
+      &%{&1 | terminating: false, warned_no_peers: false, reported_failure: false}
+    )
+
     for code <- ~w(ONE1 TWO2), do: StateHandoff.pickup(code)
+  end
+
+  test "shutdown waits for a late survivor and verifies its copy" do
+    cookie = :crypto.strong_rand_bytes(16) |> Base.encode16() |> String.to_charlist()
+    {source, old} = start_node(cookie)
+    {target, _} = start_node(cookie)
+    :ok = :peer.call(source, StateHandoff, :prepare_for_shutdown, [])
+    game = %Games.Game{join_code: "LATE"}
+    task = Task.async(fn -> :peer.call(source, StateHandoff, :handoff, ["LATE", game]) end)
+    wait_until(fn -> :peer.call(source, StateHandoff, :size, []) == 1 end)
+    refute Task.yield(task, 200)
+    assert :peer.call(target, Node, :connect, [old])
+    assert :ok = Task.await(task)
+    assert %{"LATE" => {^game, _}} = :peer.call(target, StateHandoff, :get, [])
+    assert :peer.call(target, HandoffPeers, :retiring?, [old])
+  end
+
+  test "shutdown reconnects a lost survivor without automatic distribution connections" do
+    cookie = :crypto.strong_rand_bytes(16) |> Base.encode16() |> String.to_charlist()
+    flags = ~w(-kernel dist_auto_connect once)c
+    {source, old} = start_node(cookie, [], flags)
+    {target, survivor} = start_node(cookie, [], flags)
+    assert :peer.call(source, Node, :connect, [survivor])
+    :ok = :peer.call(source, StateHandoff, :prepare_for_shutdown, [])
+    wait_until(fn -> :peer.call(target, HandoffPeers, :retiring?, [old]) end)
+    assert :peer.call(target, Node, :disconnect, [old])
+    wait_until(fn -> :peer.call(target, Node, :list, []) == [old] end)
+    wait_until(fn -> :peer.call(target, HandoffPeers, :retiring?, [old]) end)
+    game = %Games.Game{join_code: "BACK"}
+    assert :ok = :peer.call(source, StateHandoff, :handoff, ["BACK", game])
+    assert %{"BACK" => {^game, _}} = :peer.call(target, StateHandoff, :get, [])
   end
 
   test "losing the source DNS record during shutdown keeps the handoff connected" do

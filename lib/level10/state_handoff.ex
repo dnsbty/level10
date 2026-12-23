@@ -45,53 +45,57 @@ defmodule Level10.StateHandoff do
   Store a game and wait for each non-retiring peer to receive it before Horde restarts it.
   Wait in the game process so other games can publish their state concurrently.
   """
-  @spec handoff(Game.join_code(), Game.t()) :: :ok
+  @spec handoff(Game.join_code(), Game.t()) :: :ok | {:error, :unconfirmed}
   def handoff(join_code, game) do
     deadline = System.monotonic_time(:millisecond) + @handoff_timeout
-    peers = GenServer.call(__MODULE__, {:handoff, join_code, game})
-
-    for peer <- peers do
-      await_replica(peer, join_code, game, deadline)
-    end
-
-    :ok
+    terminating = GenServer.call(__MODULE__, {:handoff, join_code, game})
+    await_replicas(join_code, game, deadline, terminating, [])
   end
 
-  @spec await_replica(node(), Game.join_code(), Game.t(), integer()) :: :ok
-  defp await_replica(peer, join_code, game, deadline) do
+  # Recheck membership between attempts. A peer may join, disconnect or announce
+  # retirement while the snapshots are syncing. Local restarts can use our own copy.
+  @spec await_replicas(Game.join_code(), Game.t(), integer(), boolean(), [node()]) ::
+          :ok | {:error, :unconfirmed}
+  defp await_replicas(code, game, deadline, terminating, confirmed) do
+    peers = surviving_peers()
+    confirmed = Enum.filter(confirmed, &(&1 in peers))
+    pending = peers -- confirmed
     remaining = deadline - System.monotonic_time(:millisecond)
 
     cond do
-      HandoffPeers.retiring?(peer) ->
+      pending == [] and (confirmed != [] or not terminating) ->
         :ok
 
       remaining <= 0 ->
-        Logger.warning("Handoff of game #{join_code} to #{peer} exceeded #{@handoff_timeout} ms")
+        handoff_timeout(code, terminating, confirmed, pending)
 
       true ->
-        check_replica(peer, join_code, game, deadline, remaining)
+        received = Enum.filter(pending, &replicated?(&1, code, game, deadline))
+        if received != pending or peers == [], do: Process.sleep(min(@sync_interval, remaining))
+        await_replicas(code, game, deadline, terminating, confirmed ++ received)
     end
   end
 
-  @spec check_replica(node(), Game.join_code(), Game.t(), integer(), pos_integer()) :: :ok
-  defp check_replica(peer, join_code, game, deadline, remaining) do
-    case DeltaCrdt.get({Crdt, peer}, join_code, remaining) do
-      {^game, _} ->
-        :ok
+  @spec handoff_timeout(Game.join_code(), boolean(), [node()], [node()]) ::
+          :ok | {:error, :unconfirmed}
+  defp handoff_timeout(code, true, [], _pending),
+    do: GenServer.call(__MODULE__, {:unconfirmed, code})
 
-      _ ->
-        Process.sleep(@sync_interval)
-        await_replica(peer, join_code, game, deadline)
-    end
+  defp handoff_timeout(code, _terminating, _confirmed, pending) do
+    Logger.warning(
+      "Handoff of game #{code} to #{inspect(pending)} exceeded #{@handoff_timeout} ms"
+    )
+  end
+
+  @spec surviving_peers() :: [node()]
+  defp surviving_peers, do: Enum.reject(Node.list(), &HandoffPeers.retiring?/1)
+
+  @spec replicated?(node(), Game.join_code(), Game.t(), integer()) :: boolean()
+  defp replicated?(peer, code, game, deadline) do
+    remaining = deadline - System.monotonic_time(:millisecond)
+    remaining > 0 and match?({^game, _}, DeltaCrdt.get({Crdt, peer}, code, remaining))
   catch
-    :exit, reason ->
-      unless HandoffPeers.retiring?(peer) do
-        Logger.warning(
-          "Could not confirm handoff of game #{join_code} to #{peer}: #{Exception.format_exit(reason)}"
-        )
-      end
-
-      :ok
+    :exit, _ -> false
   end
 
   @doc """
@@ -169,7 +173,14 @@ defmodule Level10.StateHandoff do
     # connect to the CRDTs on the other nodes
     update_neighbors()
 
-    {:ok, %{terminating: false, warned_no_peers: false, remote: %{}, replicas: %{}}}
+    {:ok,
+     %{
+       terminating: false,
+       warned_no_peers: false,
+       reported_failure: false,
+       remote: %{},
+       replicas: %{}
+     }}
   end
 
   @doc false
@@ -193,14 +204,22 @@ defmodule Level10.StateHandoff do
         Logger.info("[StateHandoff] Game #{join_code} already exists in the CRDT")
     end
 
-    peers = Enum.reject(Node.list(), &HandoffPeers.retiring?/1)
-
-    if state.terminating and peers == [] and not state.warned_no_peers do
+    if state.terminating and surviving_peers() == [] and not state.warned_no_peers do
       Logger.warning("Shutting down with games to hand off but no non-retiring peers connected")
-      {:reply, peers, %{state | warned_no_peers: true}}
+      {:reply, true, %{state | warned_no_peers: true}}
     else
-      {:reply, peers, state}
+      {:reply, state.terminating, state}
     end
+  end
+
+  def handle_call({:unconfirmed, code}, _from, state) do
+    unless state.reported_failure do
+      Logger.error(
+        "Shutdown handoff failed: no surviving replica confirmed within #{@handoff_timeout} ms for game #{code}. Games may be lost."
+      )
+    end
+
+    {:reply, {:error, :unconfirmed}, %{state | reported_failure: true}}
   end
 
   def handle_call({:reserved?, code}, _from, state) do
