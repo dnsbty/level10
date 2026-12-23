@@ -44,6 +44,21 @@ defmodule Level10.Games do
           | :not_your_turn
           | :not_found
   def add_to_table(join_code, player_id, table_id, position, cards_to_add, timeout \\ 5000) do
+    case add_to_table_with_move(join_code, player_id, table_id, position, cards_to_add, timeout) do
+      {:ok, _move} -> :ok
+      error -> error
+    end
+  end
+
+  @doc false
+  def add_to_table_with_move(
+        join_code,
+        player_id,
+        table_id,
+        position,
+        cards_to_add,
+        timeout \\ 5000
+      ) do
     call_game(
       join_code,
       {:add_to_table, {player_id, table_id, position, cards_to_add}},
@@ -808,6 +823,10 @@ defmodule Level10.Games do
   def subscribe(socket, player_id) do
     with {:ok, _} <- Presence.track_player(socket, player_id), do: :ok
   end
+
+  @doc "Returns the PubSub topic for confirmed card moves on the web board."
+  @spec card_moves_topic(Game.join_code()) :: String.t()
+  def card_moves_topic(join_code), do: "card-moves:" <> join_code
 
   @doc """
   Set the given player's table to the given cards.

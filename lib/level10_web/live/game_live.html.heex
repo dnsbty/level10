@@ -1,4 +1,4 @@
-<div>
+<div id="game-board" phx-hook="CardMotion">
   <!-- Player Display -->
   <div class="grid grid-cols-5 gap-2 mx-4 mt-2 mb-8">
     <%= for player <- @players, MapSet.member?(@remaining_players, player.id) do %>
@@ -13,7 +13,9 @@
         ]}>
           {if player.id == @player_id, do: "You", else: player.name}
         </div>
-        <div class="flex text-violet-300 text-xs">{@hand_counts[player.id]}</div>
+        <div data-card-count={player.id} class="flex text-violet-300 text-xs">
+          {@hand_counts[player.id]}
+        </div>
       </div>
       <div class="col-span-3 h-12 flex flex-row items-stretch gap-2">
         <%= if is_nil(@table[player.id]) do %>
@@ -26,6 +28,7 @@
           <%= for {_group, position} <- Enum.with_index(@levels[player.id]) do %>
             <div
               phx-click="add_to_table"
+              data-card-group
               onclick=""
               phx-value-player_id={player.id}
               phx-value-position={position}
@@ -50,6 +53,7 @@
       phx-click="draw_card"
       onclick=""
       phx-value-source="draw_pile"
+      data-card-anchor="stock"
       class={[
         "col-start-2",
         !@has_drawn_card && "cursor-pointer"
@@ -61,6 +65,7 @@
       phx-click={discard_pile_action(@turn.id == @player_id, @has_drawn_card)}
       onclick=""
       phx-value-source="discard_pile"
+      data-card-anchor="discard"
       class={[
         "col-start-4",
         (!@has_drawn_card || @new_card_selected || MapSet.size(@selected_indexes) > 0) &&
@@ -116,12 +121,13 @@
     </div>
   <% end %>
   <!-- Player Hand -->
-  <div class="grid grid-cols-12 gap-2 px-4">
+  <div data-card-hand class="grid grid-cols-12 gap-2 px-4">
     <%= if @new_card do %>
       <div
         phx-click="toggle_selected"
         onclick=""
         phx-value-position="new"
+        data-card-slot="new"
         class={[
           "col-span-2 flex items-center cursor-pointer",
           length(@hand) > 5 && "row-span-2"
@@ -137,6 +143,7 @@
         phx-click="toggle_selected"
         onclick=""
         phx-value-position={position}
+        data-card-slot={position}
         class={[
           "col-span-2",
           !@new_card && position in [0, 5] && "col-start-2",
@@ -151,6 +158,7 @@
   <%= if !is_nil(@round_winner) do %>
     <div
       class="fixed bottom-0 inset-x-0 px-4 pb-4 sm:inset-0 sm:p-0 sm:flex sm:items-center sm:justify-center"
+      data-card-round-modal
       phx-mounted={update_theme_color("#d7c7ee")}
       phx-remove={update_theme_color("#5b21b6")}
     >

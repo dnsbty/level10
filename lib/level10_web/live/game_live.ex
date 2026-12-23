@@ -27,6 +27,11 @@ defmodule Level10Web.GameLive do
          true <- Game.player_exists?(game, player_id),
          true <- MapSet.member?(game.remaining_players, player_id) do
       Games.subscribe(join_code, player_id)
+
+      if connected?(socket) do
+        Phoenix.PubSub.subscribe(Level10.PubSub, Games.card_moves_topic(join_code))
+      end
+
       turn = game.current_player
       has_drawn_card = if turn.id == player_id, do: game.current_turn_drawn?, else: false
       raw_hand = game.hands[player_id]
@@ -84,7 +89,11 @@ defmodule Level10Web.GameLive do
     {cards_to_add, hand, new_card} = pop_selected_cards(socket.assigns)
 
     with {position, ""} <- Integer.parse(position),
-         :ok <- Games.add_to_table(join_code, player_id, table_id, position, cards_to_add) do
+         {:ok, move} <-
+           Games.add_to_table_with_move(join_code, player_id, table_id, position, cards_to_add) do
+      positions = Enum.map(socket.assigns.selected_indexes, &Integer.to_string/1)
+      positions = if socket.assigns.new_card_selected, do: ["new" | positions], else: positions
+
       assigns = [
         hand: Card.sort(hand),
         new_card: new_card,
@@ -92,7 +101,16 @@ defmodule Level10Web.GameLive do
         selected_indexes: MapSet.new()
       ]
 
-      {:noreply, assign(socket, assigns)}
+      socket = socket |> assign(assigns) |> apply_table_move(move)
+
+      socket =
+        if cards_to_add == [] do
+          socket
+        else
+          animate_card(socket, table_motion(move, %{positions: positions}))
+        end
+
+      {:noreply, socket}
     else
       :not_found ->
         {:noreply, redirect_missing_game(socket)}
@@ -131,6 +149,7 @@ defmodule Level10Web.GameLive do
          :ok <- discard(card, socket.assigns, params) do
       assigns = [
         choose_skip_target: false,
+        discard_top: card,
         hand: Card.sort(hand),
         new_card: nil,
         new_card_selected: nil,
@@ -138,7 +157,13 @@ defmodule Level10Web.GameLive do
         selected_indexes: MapSet.new()
       ]
 
-      {:noreply, assign(socket, assigns)}
+      position =
+        if socket.assigns.new_card_selected,
+          do: "new",
+          else: socket.assigns.selected_indexes |> Enum.at(0) |> Integer.to_string()
+
+      socket = socket |> assign(assigns) |> animate_card(%{action: :discard, position: position})
+      {:noreply, socket}
     else
       :not_found ->
         {:noreply, redirect_missing_game(socket)}
@@ -188,7 +213,12 @@ defmodule Level10Web.GameLive do
 
     case Games.draw_card(assigns.join_code, player_id, source) do
       %Card{} = new_card ->
-        {:noreply, assign(socket, drawn_card: new_card, has_drawn_card: true, new_card: new_card)}
+        socket =
+          socket
+          |> assign(drawn_card: new_card, has_drawn_card: true, new_card: new_card)
+          |> animate_card(%{action: :draw, source: source})
+
+        {:noreply, socket}
 
       :not_found ->
         {:noreply, redirect_missing_game(socket)}
@@ -280,6 +310,34 @@ defmodule Level10Web.GameLive do
 
   # Handle incoming messages from PubSub and other things
 
+  def handle_info({:card_move, %{player_id: player_id} = move}, socket) do
+    if player_id == socket.assigns.player_id do
+      {:noreply, socket}
+    else
+      hand_counts = Map.put(socket.assigns.hand_counts, player_id, move.hand_count)
+
+      socket =
+        socket
+        |> assign(discard_top: move.discard_top, hand_counts: hand_counts)
+        |> animate_card(Map.take(move, [:action, :source, :player_id]))
+
+      {:noreply, socket}
+    end
+  end
+
+  def handle_info({:table_move, %{player_id: player_id} = move}, socket) do
+    if player_id == socket.assigns.player_id do
+      {:noreply, socket}
+    else
+      socket =
+        socket
+        |> apply_table_move(move)
+        |> animate_card(table_motion(move, %{player_id: player_id}))
+
+      {:noreply, socket}
+    end
+  end
+
   def handle_info({:current_turn_drawn?, _}, socket) do
     {:noreply, socket}
   end
@@ -313,8 +371,7 @@ defmodule Level10Web.GameLive do
   end
 
   def handle_info({:table_updated, table}, socket) do
-    player_table = Map.get(table, socket.assigns.player_id, socket.assigns.player_table)
-    {:noreply, assign(socket, player_table: player_table, table: table)}
+    {:noreply, assign_table(socket, table)}
   end
 
   def handle_info(%{event: "presence_diff"}, socket) do
@@ -327,6 +384,28 @@ defmodule Level10Web.GameLive do
   end
 
   # Private Functions
+
+  defp apply_table_move(socket, move) do
+    table = put_in(socket.assigns.table, [move.table_id, move.position], move.group)
+    hand_counts = Map.put(socket.assigns.hand_counts, move.player_id, move.hand_count)
+    socket |> assign_table(table) |> assign(:hand_counts, hand_counts)
+  end
+
+  defp assign_table(socket, table) do
+    player_table = Map.get(table, socket.assigns.player_id, socket.assigns.player_table)
+    assign(socket, player_table: player_table, table: table)
+  end
+
+  defp table_motion(move, source) do
+    Map.merge(source, %{action: :table, table_id: move.table_id, group_position: move.position})
+  end
+
+  @spec animate_card(Socket.t(), map()) :: Socket.t()
+  defp animate_card(socket, move) do
+    socket
+    |> push_event("card-motion:before", move, dispatch: :before)
+    |> push_event("card-motion:after", %{})
+  end
 
   @spec atomic_source(String.t()) :: :draw_pile | :discard_pile
   defp atomic_source("draw_pile"), do: :draw_pile
