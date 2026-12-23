@@ -62,6 +62,48 @@ defmodule Level10.StateHandoffTest do
     assert health_status(target) == 200
   end
 
+  test "shutdown without a surviving peer warns once and keeps the local saves" do
+    # Simulate shutdown only in StateHandoff so the test node stays eligible for placement.
+    :sys.replace_state(StateHandoff, &%{&1 | terminating: true})
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        for code <- ~w(ONE1 TWO2) do
+          :ok = StateHandoff.handoff(code, %Games.Game{join_code: code})
+        end
+      end)
+
+    assert length(Regex.scan(~r/no non-retiring peers connected/, log)) == 1
+    assert %{"ONE1" => _, "TWO2" => _} = StateHandoff.get()
+  after
+    :sys.replace_state(StateHandoff, &%{&1 | terminating: false, warned_no_peers: false})
+    for code <- ~w(ONE1 TWO2), do: StateHandoff.pickup(code)
+  end
+
+  test "losing the source DNS record during shutdown keeps the handoff connected" do
+    cookie = :crypto.strong_rand_bytes(16) |> Base.encode16() |> String.to_charlist()
+    flags = ~w(-kernel dist_auto_connect once)c
+    {source, old} = start_node(cookie, [], flags)
+    {target, survivor} = start_node(cookie, [], flags)
+    player = %Player{id: "a", name: "Alice"}
+    {:ok, code} = :peer.call(source, Games, :create_game, [player, Settings.default()])
+    :ok = :peer.call(source, Games, :join_game, [code, %Player{id: "b", name: "Bob"}])
+    game = :peer.call(source, Games, :get, [code])
+
+    assert :peer.call(target, Node, :connect, [old])
+    expected = Enum.map([old, survivor], &Atom.to_string/1)
+    wait_until(fn -> :peer.call(target, ClusterReadiness, :joined?, [expected]) end)
+
+    :ok = :peer.call(source, :init, :stop, [])
+    wait_until(fn -> :peer.call(target, HandoffPeers, :retiring?, [old]) end)
+    :ok = :peer.call(target, Level10.FlyDNS, :poll_without, [old])
+    assert [^old] = :peer.call(target, Node, :list, [])
+
+    wait_until(fn -> :peer.call(target, Node, :list, []) == [] end)
+    wait_until(fn -> :peer.call(target, Games, :get, [code]) == game end)
+    assert :peer.call(target, StateHandoff, :size, []) == 0
+  end
+
   test "a game moves directly to the survivor when another machine is retiring" do
     cookie = :crypto.strong_rand_bytes(16) |> Base.encode16() |> String.to_charlist()
     {source, old} = start_node(cookie)

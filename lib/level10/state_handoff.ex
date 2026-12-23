@@ -48,9 +48,9 @@ defmodule Level10.StateHandoff do
   @spec handoff(Game.join_code(), Game.t()) :: :ok
   def handoff(join_code, game) do
     deadline = System.monotonic_time(:millisecond) + @handoff_timeout
-    :ok = GenServer.call(__MODULE__, {:handoff, join_code, game})
+    peers = GenServer.call(__MODULE__, {:handoff, join_code, game})
 
-    for peer <- Node.list() do
+    for peer <- peers do
       await_replica(peer, join_code, game, deadline)
     end
 
@@ -169,7 +169,7 @@ defmodule Level10.StateHandoff do
     # connect to the CRDTs on the other nodes
     update_neighbors()
 
-    {:ok, %{terminating: false, remote: %{}, replicas: %{}}}
+    {:ok, %{terminating: false, warned_no_peers: false, remote: %{}, replicas: %{}}}
   end
 
   @doc false
@@ -193,7 +193,14 @@ defmodule Level10.StateHandoff do
         Logger.info("[StateHandoff] Game #{join_code} already exists in the CRDT")
     end
 
-    {:reply, :ok, state}
+    peers = Enum.reject(Node.list(), &HandoffPeers.retiring?/1)
+
+    if state.terminating and peers == [] and not state.warned_no_peers do
+      Logger.warning("Shutting down with games to hand off but no non-retiring peers connected")
+      {:reply, peers, %{state | warned_no_peers: true}}
+    else
+      {:reply, peers, state}
+    end
   end
 
   def handle_call({:reserved?, code}, _from, state) do

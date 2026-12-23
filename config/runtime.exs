@@ -30,6 +30,9 @@ case config_env() do
         level10: [
           strategy: Cluster.Strategy.DNSPoll,
           config: [
+            # Fly can remove a machine from DNS before it finishes handing off games.
+            # Let Erlang detect disconnections instead of closing healthy connections.
+            prune: false,
             polling_interval: 5_000,
             query: "#{app_name}.internal",
             node_basename: app_name
