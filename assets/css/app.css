@@ -34,3 +34,50 @@ iframe[hidden] {
   }
 }
 
+
+.card-motion-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.card-motion-layer > div {
+  transform-origin: top left;
+}
+
+.card-motion-layer svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.card-motion-flip {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  transform-style: preserve-3d;
+}
+
+.card-motion-flip > svg {
+  position: absolute;
+  inset: 0;
+  backface-visibility: hidden;
+}
+
+.card-motion-flip > svg:last-child {
+  transform: rotateY(180deg);
+}
+
+body:has(.card-motion-layer) #game-board [data-card-round-modal],
+body:has(.card-motion-layer[data-hide-pile]) #game-board [data-card-anchor="discard"] svg,
+body:has(.card-motion-layer[data-hide-hand]) #game-board [data-card-hand],
+body:has(.card-motion-layer[data-hide-new]) #game-board [data-card-slot="new"],
+#game-board [data-card-count-hidden],
+#game-board [data-card-placement-hidden] {
+  visibility: hidden;
+}
+
+body:has(.card-motion-layer[data-hide-pile]) #game-board [data-card-anchor="discard"] {
+  pointer-events: none;
+}

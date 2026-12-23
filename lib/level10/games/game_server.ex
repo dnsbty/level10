@@ -11,6 +11,7 @@ defmodule Level10.Games.GameServer do
   """
 
   use GenServer
+  alias Level10.Games
   alias Level10.Games.Card
   alias Level10.Games.Game
   alias Level10.Games.Player
@@ -76,10 +77,26 @@ defmodule Level10.Games.GameServer do
   def handle_call({:add_to_table, {player_id, table_id, position, cards_to_add}}, _from, game) do
     case Game.add_to_table(game, player_id, table_id, position, cards_to_add) do
       {:ok, game} ->
+        move = %{
+          player_id: player_id,
+          table_id: table_id,
+          position: position,
+          group: game.table[table_id][position],
+          hand_count: game.hand_counts[player_id]
+        }
+
+        if cards_to_add != [] do
+          Phoenix.PubSub.broadcast(
+            Level10.PubSub,
+            Games.card_moves_topic(game.join_code),
+            {:table_move, move}
+          )
+        end
+
         broadcast(game.join_code, :hand_counts_updated, Game.hand_counts(game))
         broadcast(game.join_code, :table_updated, game.table)
 
-        {:reply, :ok, maybe_complete_round(game, player_id)}
+        {:reply, {:ok, move}, maybe_complete_round(game, player_id)}
 
       error ->
         {:reply, error, game}
@@ -120,6 +137,7 @@ defmodule Level10.Games.GameServer do
   def handle_call({:discard, {player_id, card}}, _from, game) do
     with ^player_id <- game.current_player.id,
          %Game{} = game <- Game.discard(game, card) do
+      broadcast_card_move(game, player_id, :discard, :discard_pile)
       broadcast(game.join_code, :hand_counts_updated, Game.hand_counts(game))
       broadcast(game.join_code, :new_discard_top, card)
 
@@ -141,6 +159,8 @@ defmodule Level10.Games.GameServer do
   def handle_call({:draw, {player_id, source}}, _from, game) do
     case Game.draw_card(game, player_id, source) do
       %Game{} = game ->
+        broadcast_card_move(game, player_id, :draw, source)
+
         if source == :discard_pile do
           broadcast(game.join_code, :new_discard_top, Game.top_discarded_card(game))
         end
@@ -251,6 +271,7 @@ defmodule Level10.Games.GameServer do
     with ^player_id <- game.current_player.id,
          %Game{} = game <- Game.skip_player(game, player_to_skip),
          %Game{} = game <- Game.discard(game, skip_card) do
+      broadcast_card_move(game, player_id, :discard, :discard_pile)
       broadcast(game.join_code, :hand_counts_updated, Game.hand_counts(game))
       broadcast(game.join_code, :new_discard_top, skip_card)
       broadcast(game.join_code, :skipped_players_updated, game.skipped_players)
@@ -443,6 +464,25 @@ defmodule Level10.Games.GameServer do
     )
 
     {:reply, false, game}
+  end
+
+  @spec broadcast_card_move(Game.t(), Player.id(), :draw | :discard, :draw_pile | :discard_pile) ::
+          :ok | {:error, term()}
+  defp broadcast_card_move(game, player_id, action, source) do
+    # Keep stock faces and full hands private, and leave existing channel events intact.
+    move = %{
+      action: action,
+      source: source,
+      player_id: player_id,
+      hand_count: length(game.hands[player_id]),
+      discard_top: Game.top_discarded_card(game)
+    }
+
+    Phoenix.PubSub.broadcast(
+      Level10.PubSub,
+      Games.card_moves_topic(game.join_code),
+      {:card_move, move}
+    )
   end
 
   @spec broadcast(Game.join_code(), event_type(), term()) :: :ok | {:error, term()}

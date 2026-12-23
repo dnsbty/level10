@@ -1,5 +1,6 @@
 import { Socket } from "phoenix";
 import { LiveSocket } from "phoenix_live_view";
+import CardMotion from "./card_motion";
 
 // Resize viewport units based on innerHeight rather than max height of the browser
 window.onresize = () => {
@@ -34,7 +35,7 @@ let csrfToken = document
   .querySelector("meta[name='csrf-token']")
   .getAttribute("content");
 
-let Hooks = {};
+let Hooks = { CardMotion };
 
 Hooks.SelectOnMount = {
   mounted() {
