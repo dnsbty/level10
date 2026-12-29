@@ -61,7 +61,7 @@ defmodule Level10.MixProject do
       {:phoenix_live_reload, "~> 1.2", only: :dev},
       {:phoenix_live_view, "~> 1.1"},
       {:phoenix_pubsub, "~> 2.0"},
-      {:pigeon, github: "codedge-llc/pigeon", ref: "712d5c2b20100d56bed08efed42e4eed924c422a"},
+      {:pigeon, "~> 2.1.0"},
       {:prom_ex, "~> 1.9"},
       {:plug_cowboy, "~> 2.6", override: true},
       {:sentry, "~> 14.0"},

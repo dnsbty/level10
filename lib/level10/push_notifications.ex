@@ -3,6 +3,10 @@ defmodule Level10.PushNotifications do
   Responsible for sending push notifications.
   """
 
+  require Logger
+
+  @retry_delay_ms 1_000
+
   defmodule APNS do
     @moduledoc """
     Push notifications adapter for Apple Push Notification service.
@@ -44,14 +48,37 @@ defmodule Level10.PushNotifications do
   end
 
   @doc """
-  Send a push notification in a separate process to avoid blocking.
+  Send a push notification asynchronously unless APNS is disabled.
+
+  Retry once only when Pigeon confirms the notification was never sent.
   """
-  @spec push(String.t(), String.t(), String.t() | nil) :: no_return()
+  @spec push(String.t(), String.t(), String.t() | nil) :: pid() | nil
   def push(device_token, message, collapse_id \\ nil) do
-    spawn(fn ->
-      device_token
-      |> APNS.create(message, collapse_id)
-      |> APNS.push()
-    end)
+    unless Application.get_env(:level10, APNS)[:disabled?] do
+      spawn(fn ->
+        device_token
+        |> APNS.create(message, collapse_id)
+        |> deliver()
+      end)
+    end
+  end
+
+  @spec deliver(Pigeon.APNS.Notification.t()) :: :ok
+  defp deliver(notification) do
+    result =
+      case APNS.push(notification) do
+        %{response: :not_connected} ->
+          Process.sleep(@retry_delay_ms)
+          APNS.push(notification)
+
+        result ->
+          result
+      end
+
+    if result.response != :success do
+      Logger.warning("APNS push failed: #{inspect(result.response)}")
+    end
+
+    :ok
   end
 end
